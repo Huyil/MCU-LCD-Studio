@@ -4,6 +4,7 @@ import {
   state, screen,
   buildExport, buildRingConfig, warnings, updateInstance, toggleCircleWarn,
   ensureFontsReady, framesCount, frameLayers, estimateRingSpans,
+  isPreviewHidden, togglePreviewHidden, showAllPreviewHidden, previewHiddenCount,
 } from '../store.js'
 import { copyText, downloadText } from '../utils.js'
 import { shootFrameImage } from '../frameshoot.js'
@@ -228,6 +229,14 @@ function addPageWith(inst) {
 function pageHasLayers(n) {
   return state.instances.some(it => layerPages(it).includes(n))
 }
+/* 「页面」列表里每页的图层行: 眼睛只切网页预览显隐 (为了分辨同页叠在一起的层),
+ * 导出 C / 工程 JSON / 存档一律照旧。仅素材层不进页, 不列在这里。 */
+function pageInstances(n) {
+  return state.instances.filter(it => !it.assetOnly && pageNums(it).includes(n))
+}
+function pageHiddenCount(n) {
+  return pageInstances(n).reduce((k, it) => k + (isPreviewHidden(it.id) ? 1 : 0), 0)
+}
 function pageLayerCount(n) {
   return state.instances.filter(it => layerPages(it).includes(n)).length
 }
@@ -311,8 +320,26 @@ function compactPages() {
 function pageHidden(n) {
   return !!(pageCfg(n)?.hidden)
 }
+/* 说明改成**几秒自动消失的浮层提示**: 隐藏是用户自己的选择, 常驻在警告区太吵;
+ * 页行本身还会一直显示「已隐藏」, 不会丢失状态。 */
+const pageMsg = ref('')
+let pageMsgTimer = 0
+function showPageMsg(text) {
+  pageMsg.value = text
+  clearTimeout(pageMsgTimer)
+  pageMsgTimer = setTimeout(() => { pageMsg.value = '' }, 4200)
+}
+function dismissPageMsg() {
+  pageMsg.value = ''
+  clearTimeout(pageMsgTimer)
+}
+onUnmounted(() => clearTimeout(pageMsgTimer))
 function setPageHidden(n, v) {
   setPageCfg(n, { hidden: !!v })
+  const nm = n < 0 ? `${PAGE_SPECIAL[n] || '特殊页'} (${n})` : `页 ${n}`
+  showPageMsg(v
+    ? `${nm} 已隐藏 — 板子上 LCD_UI_Goto(${n}) 进去只清屏, 不画内容也不自动跳页, 等固件状态机给新的页号`
+    : `${nm} 已恢复显示 — 板子上进这一页会照常画内容; 原来配的定时跳转也会恢复`)
 }
 
 /* 图层第二行: 选第几帧 (多帧素材) */
@@ -520,6 +547,12 @@ function setFrame(inst, i, e) {
           @click="addPage()">＋ 添加页</button>
       </div>
       <div class="pagelist">
+        <!-- 预览隐藏汇总: 只影响网页画布与「导出图片」, C 代码/工程 JSON/存档永远含全部图层 -->
+        <div v-if="previewHiddenCount" class="pageline reset">
+          <span class="dim">预览里隐藏了 {{ previewHiddenCount }} 层 <span class="reset-note">(只影响网页预览, 导出照旧)</span></span>
+          <span class="grow"></span>
+          <button class="mini link" @click="showAllPreviewHidden()">全部显示</button>
+        </div>
         <div v-for="pg in pageList" :key="pg.n" class="pagerow" :class="{ off: pg.hidden, empty: !pg.layers && !pg.nums && !pg.rings }">
           <!-- 第一行: 页号 + 内容概况 + 隐藏/删除 (窄栏里只放这些) -->
           <div class="pageline head">
@@ -565,6 +598,35 @@ function setFrame(inst, i, e) {
           <div v-else class="pageline cfg more">
             <button class="mini link" @click="setPageJumpMs(pg.n, 200)"
               title="给这一页加「定时跳转」(默认 200ms → 第一页): 进这一页后自动切走">＋ 定时跳转</button>
+          </div>
+          <!-- 这一页的图层 + 眼睛: 眼只切网页预览显隐 (为了分辨多层页面), 点名字选中这一层。
+               不影响导出: 关掉的层照样进 C 代码/工程 JSON/存档 -->
+          <div v-if="pageInstances(pg.n).length" class="pageline layers">
+            <span class="vlab laylab"
+              :title="'这一页的图层 (' + pageInstances(pg.n).length + '): 点眼睛只切换网页预览显隐 —— 导出/固件永远照旧; 点名字选中这一层'">层</span>
+            <span class="lchips">
+              <span v-for="it in pageInstances(pg.n)" :key="it.id"
+                class="lchip" :class="{ off: isPreviewHidden(it.id), on: it.id === state.ui.selectedId }">
+                <button class="eyebtn" :class="{ off: isPreviewHidden(it.id) }"
+                  :title="(isPreviewHidden(it.id) ? '在预览里显示「' : '在预览里隐藏「') + it.name +
+                    '」 —— 只影响网页预览 (导出 C / 工程 JSON / 存档不变)'"
+                  @click.stop="togglePreviewHidden(it.id)">
+                  <svg v-if="!isPreviewHidden(it.id)" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1.2 8S3.8 3.8 8 3.8 14.8 8 14.8 8 12.2 12.2 8 12.2 1.2 8 1.2 8z" />
+                    <circle cx="8" cy="8" r="2.1" />
+                  </svg>
+                  <svg v-else viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1.2 8S3.8 3.8 8 3.8 14.8 8 14.8 8 12.2 12.2 8 12.2 1.2 8 1.2 8z" />
+                    <path d="M2.4 2.4l11.2 11.2" />
+                  </svg>
+                </button>
+                <span class="lchip-name" :class="{ on: it.id === state.ui.selectedId }"
+                  :title="'选中「' + it.name + '」' + (isPreviewHidden(it.id) ? ' (现在预览里是隐藏的)' : '') +
+                    ' · ' + it.fmt + (it.kind === 'ring' ? ' 圆环' : '')"
+                  @click="state.ui.selectedId = it.id">{{ it.name }}</span>
+              </span>
+              <span v-if="pageHiddenCount(pg.n)" class="dim lchint">已隐藏 {{ pageHiddenCount(pg.n) }}</span>
+            </span>
           </div>
         </div>
         <div v-if="!pageList.length" class="dim l-empty">暂无图层</div>
@@ -702,6 +764,14 @@ function setFrame(inst, i, e) {
         </div>
       </div>
     </div>
+
+    <!-- 隐藏/恢复页面的说明: 几秒后自己消失 (原来常驻在警告区, 一直占地方); 点一下也能立刻关 -->
+    <Transition name="pmsg">
+      <div v-if="pageMsg" class="pmsg" title="点一下关闭" @click="dismissPageMsg">
+        <span>{{ pageMsg }}</span>
+        <span class="pmsg-x">×</span>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -721,6 +791,21 @@ function setFrame(inst, i, e) {
 .dlg-note code { color: var(--text); }
 .dlg-foot { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px dashed var(--border); }
 .dlg-foot .grow { flex: 1; }
+/* 隐藏/恢复页面的浮层提示: 底部居中, 几秒后自动消失; 点一下立刻关 */
+.pmsg {
+  position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 0);
+  z-index: 130; max-width: min(560px, 86vw);
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 7px 12px; font-size: 12px; line-height: 1.55;
+  background: var(--bg2); color: var(--text);
+  border: 1px solid var(--warn); border-left-width: 3px; border-radius: 6px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .5);
+  cursor: pointer; user-select: none;
+}
+.pmsg-x { flex: none; color: var(--text-dim); font-size: 13px; line-height: 1.3; }
+.pmsg:hover .pmsg-x { color: var(--text); }
+.pmsg-enter-active, .pmsg-leave-active { transition: opacity .18s ease, transform .18s ease; }
+.pmsg-enter-from, .pmsg-leave-to { opacity: 0; transform: translate(-50%, 10px); }
 .pagename { width: 52px; font-size: 11px; padding: 0 3px; }
 .pagelist { border: 1px solid var(--border); border-radius: 4px; background: var(--bg2); margin-bottom: 6px; }
 .pagerow { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; font-size: 11px; }
@@ -741,6 +826,34 @@ function setFrame(inst, i, e) {
 .pgsel { font-size: 11px; padding: 1px 2px; }
 .pageline.cfg { color: var(--text-dim); flex-wrap: wrap; row-gap: 4px; }
 .pageline.cfg.more { margin-top: -2px; }
+/* 预览隐藏汇总 + 每页图层眼睛 (仅网页预览, 与导出无关) */
+.pageline.reset { color: var(--text-dim); font-size: 10px; padding: 4px 8px; border-bottom: 1px dashed var(--border); }
+.reset-note { opacity: .75; }
+.pageline.layers { align-items: flex-start; flex-wrap: wrap; row-gap: 3px; }
+.laylab { flex: none; padding-top: 1px; }
+.lchips { display: inline-flex; flex-wrap: wrap; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.lchip {
+  display: inline-flex; align-items: center; gap: 1px; min-width: 0; max-width: 100%;
+  padding: 0 3px 0 1px; border: 1px solid var(--border); border-radius: 3px;
+  background: var(--bg); line-height: 16px;
+}
+.lchip.on { border-color: var(--accent); }
+.lchip.off { opacity: .45; }
+.lchip.off .lchip-name { text-decoration: line-through; }
+.eyebtn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 17px; height: 16px; padding: 0; border: none; background: none;
+  color: var(--text-dim); cursor: pointer; border-radius: 2px;
+}
+.eyebtn:hover { color: var(--accent); background: var(--bg3); }
+.eyebtn.off { color: var(--warn); }
+.eyebtn svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.lchip-name {
+  font-size: 10px; max-width: 88px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; cursor: pointer;
+}
+.lchip-name:hover, .lchip-name.on { color: var(--accent); }
+.lchint { font-size: 9px; flex: none; padding-top: 2px; }
 .pgno { flex: none; }
 .pginfo { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clab { flex: none; }

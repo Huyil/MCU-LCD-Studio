@@ -6,7 +6,7 @@ import { imageFileName } from '../frameshoot.js'
 
 const show = ref(false)
 const asset = ref(null)
-const f = reactive({ glyphW: 8, glyphH: 14, charset: 'frames', custom: '0123456789', dir: 'col', start: 0x20, startCodeText: '0x20', dither565: true, rampSigma: 0 })
+const f = reactive({ glyphW: 8, glyphH: 14, charset: 'frames', custom: '0123456789', text: '', dir: 'col', start: 0x20, startCodeText: '0x20', dither565: true, rampSigma: 0 })
 const view = ref('fit')
 
 const imgEl = computed(() => asset.value ? getAssetImage(asset.value) : null)
@@ -21,12 +21,13 @@ watch(() => state.ui.dialogFontAssetId, id => {
     f.dither565 = a.font.dither565 ?? true    /* 老资产没这个字段 = 默认开 */
     f.rampSigma = a.font.rampSigma ?? 0       /* 边缘斜坡 σ (px): 老资产 = 0 (不变) */
     f.start = a.font.start ?? 0x20
+    f.text = a.font.text || ''
     f.startCodeText = '0x' + f.start.toString(16).toUpperCase().padStart(2, '0')
     splitCount.value = Math.max(1, Math.ceil((f.dir === 'col' ? a.w : a.h) / Math.max(1, f.dir === 'col' ? a.font.glyphW : a.font.glyphH)))
   } else {
     // 默认 = 原图尺寸 (整图为一张); 排列方向按宽高比: 高>宽 → 按行切分(上下)
     Object.assign(f, {
-      glyphW: a.w, glyphH: a.h, charset: 'frames', custom: '0123456789',
+      glyphW: a.w, glyphH: a.h, charset: 'frames', custom: '0123456789', text: '',
       dir: a.h > a.w ? 'row' : 'col',
       start: 0x20, startCodeText: '0x20', dither565: true, rampSigma: 0,
     })
@@ -66,8 +67,21 @@ function close() {
   state.ui.dialogFontAssetId = null
 }
 
-const charsetStr = computed(() => f.charset === 'ascii' ? fontCharset({ charset: 'ascii', start: f.start }) : (f.charset === 'custom' ? (f.custom || '') : ''))
+/* 帧拆分也可以带字符集 (font.text): 多帧格式不变, 只是多一份"第几帧 = 哪个字符"的映射,
+ * 填了就能在「＋文字」里按字符串拼字。留空 = 纯多帧图案。 */
+const charsetStr = computed(() => {
+  if (f.charset === 'ascii') return fontCharset({ charset: 'ascii', start: f.start })
+  if (f.charset === 'frames') return f.text || ''
+  return f.custom || ''
+})
 const isFrames = computed(() => f.charset === 'frames')
+const frameTextLen = computed(() => [...String(f.text || '')].length)
+/* 一键填 0x20..0x7E (固件 ASCII 8x14 那种 95 帧字条) */
+function fillAsciiText() {
+  let s = ''
+  for (let c = 0x20; c <= 0x7E; c++) s += String.fromCharCode(c)
+  f.text = s
+}
 
 /* ASCII 起始字符: 默认空格 0x20, 支持输入字符 / 0xNN / 十进制 */
 function parseStart() {
@@ -131,9 +145,17 @@ const gridStyle = computed(() => horiz.value
 
 function apply() {
   if (!asset.value || cellCount.value < 1) return
-  updateAsset(asset.value.id, {
-    font: { glyphW: gw.value, glyphH: gh.value, charset: f.charset, custom: f.custom, dir: f.dir, start: f.start, dither565: f.dither565 !== false, rampSigma: Math.max(0, Math.min(2, +f.rampSigma || 0)) },
-  })
+  /* 帧 + 字符集: 字符必须与帧一一对应, 否则 fontCells 会按字符数切图 (多切/少切都错位) */
+  if (isFrames.value && frameTextLen.value && frameTextLen.value !== cellCount.value) {
+    alert(`字符集有 ${frameTextLen.value} 个字, 但这一条切出 ${cellCount.value} 帧 —— 数量必须一致 (或把字符集留空)`)
+    return
+  }
+  const font = {
+    glyphW: gw.value, glyphH: gh.value, charset: f.charset, custom: f.custom, dir: f.dir, start: f.start,
+    dither565: f.dither565 !== false, rampSigma: Math.max(0, Math.min(2, +f.rampSigma || 0)),
+  }
+  if (isFrames.value) font.text = String(f.text || '')     // 保留多帧格式 + 可选字符串映射
+  updateAsset(asset.value.id, { font })
   close()
 }
 
@@ -239,6 +261,12 @@ function onMaskClick(e) {
                 <span class="dim">自定字符集, 可用「＋文字」</span>
               </label>
             </div>
+            <div class="field-row" v-if="isFrames">
+              <label title="可选: 这一帧条如果同时是字符字库, 填上每一帧对应的字符 (按帧顺序)。填了仍是多帧素材, 只是「＋文字」可以按字符串引用它; 留空 = 纯多帧图案">字符集</label>
+              <input v-model="f.text" class="mono" style="flex: 1; min-width: 90px" placeholder="可选, 留空 = 纯多帧图案" />
+              <button class="mini" @click="fillAsciiText" title="填入 0x20..0x7E 共 95 个可打印 ASCII 字符 (与固件 ASCII 8x14 字条一致)">填 ASCII</button>
+              <span v-if="frameTextLen" class="tag mono" :class="{ warn: frameTextLen !== cellCount }">{{ frameTextLen }} 字 / {{ cellCount }} 帧</span>
+            </div>
             <div class="field-row" v-if="f.charset === 'ascii'">
               <label>起始字符</label>
               <input v-model="f.startCodeText" class="mono" style="width: 80px" placeholder="0x20" @input="parseStart" />
@@ -247,7 +275,7 @@ function onMaskClick(e) {
             </div>
             <div class="field-row" v-if="isFrames">
               <label>说明</label>
-              <span class="dim">不映射字符, 只按张数切分; 拖入屏幕后在属性「帧选择」里挑某一帧显示</span>
+              <span class="dim">按张数切分; 拖入屏幕后在属性「帧选择」里挑某一帧显示。上面填了字符集 → 还能用「＋文字」按字符串显示</span>
             </div>
             <div class="field-row" v-else-if="f.charset === 'custom'">
               <label>字符</label>
@@ -259,7 +287,7 @@ function onMaskClick(e) {
               <span v-else class="tag mono">完整 {{ Math.min(fitStats.fit, cellCount) }} 字 / 共 {{ cellCount }} 字</span>
               <span v-if="!isFrames && cellCount > fitStats.fit" class="warn-t">图片只容纳 {{ fitStats.fit }} 字, 其余 {{ cellCount - fitStats.fit }} 字全 0 (黑) 填充</span>
             </div>
-            <div class="dim note">应用后: 拖该素材 = 多帧图 (占一个位置, 属性里换帧); ASCII/自定义拆分另可用「＋文字」按字符串显示。</div>
+            <div class="dim note">应用后: 拖该素材 = 多帧图 (占一个位置, 属性里换帧); 帧拆分填了字符集 / ASCII 拆分 / 自定义拆分 → 还可以用「＋文字」按字符串显示 (多帧数据不另存一份)。</div>
           </div>
 
           <div class="preview">
@@ -300,6 +328,7 @@ function onMaskClick(e) {
 .radio { color: var(--text-dim); font-size: 12px; display: inline-flex; align-items: center; gap: 3px; }
 .note { font-size: 11px; margin: 8px 0 0 52px; }
 .warn-t { color: var(--warn); font-size: 11px; }
+.tag.warn { color: var(--warn); border-color: var(--warn); }
 .stp { padding: 2px 8px; font-size: 11px; }
 .type-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
 .type-opt {

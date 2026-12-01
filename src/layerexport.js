@@ -13,6 +13,7 @@
 import { exportAssets, exportTable, exportFont, exportFontC, exportFontParts, fontGlyphSet, cGlyphTable, idDrawFunction, asciiStrFunction,
          numLayout, cVarRef, isMemberRef, srcMacroName, extAttrDefine, EXT_ATTR_MACRO } from './uiexport.js'
 import { colorMacroName, buildColorHeader, collectUsedColors } from './colordef.js'
+import { buildRingGradHeader } from './ringgrad.js'
 
 /**
  * 动态数字区域要用的字库: 每个数字层可以带自己的字库 (字号跟字库走, 见 store.numFontFor)。
@@ -634,12 +635,8 @@ export function pageIssuesFor(plan) {
     if (!Number.isFinite(to) || !nums.has(to))
       out.push({ level: 'warn', text: `页 ${p.n} 配了 ${ms}ms 定时跳转, 但目标页 ${Number.isFinite(to) ? to : '(空)'} 不存在 — 这条跳转不会生效` })
   }
-  /* 隐藏页: 说清"运行期会长什么样" (进去只清屏, 等固件给新状态) */
-  for (const p of list) {
-    const nm = p.n < 0 ? `${PAGE_SPECIAL[p.n] || '特殊页'} (${p.n})` : `页 ${p.n}`
-    if (p.hidden)
-      out.push({ level: 'info', text: `${nm} 已隐藏 — 板子上 LCD_UI_Goto(${p.n}) 进去只清屏, 不画内容也不自动跳页, 等固件状态机给新的页号` })
-  }
+  /* 隐藏页不再进常驻警告: 这是用户自己点「隐藏」时的选择, 常驻在警告区只会一直占地方。
+   * 面板上改成点「隐藏/恢复」时几秒自动消失的浮层提示 (ExportPanel 的 pageMsg), 说明运行期长什么样。 */
   const logo = list.find(p => p.n === PAGE_LOGO)
   if (logo && !logo.hidden && (logo.statics.length + logo.dyns.length + logo.rings.length) &&
       !Math.max(0, Math.round(+(cfgOf(PAGE_LOGO)?.jumpMs) || 0)))
@@ -1214,7 +1211,7 @@ export function tableForPlan(plan) {
   const dyn = plan.items.filter(i => i.bind)
   const fields = dyn.map(it => ({
     type: it.bind.type || 'num',
-    dec: it.bind.dec || 0, align: it.bind.align || 1, cells: it.bind.cells || 0,
+    dec: it.bind.dec || 0, align: (it.bind.align == null ? 1 : it.bind.align), cells: it.bind.cells || 0,
     pad: it.bind.pad ? 1 : 0, x: it.x, y: it.y,
     color: it.color, bg: it.bind.bg == null ? 0xFFFF : it.bind.bg,
     srcName: it.bind.name, fontName: it.fontTable?.name || it.bind.fontName || 'g_uiFontNum8x11',
@@ -1283,7 +1280,7 @@ export function planToFiles(plan, pixels, opt = {}) {
   const dyn = plan.items.filter(i => i.bind)
   const fields = dyn.map(it => ({
     type: it.bind.type || 'num',
-    dec: it.bind.dec || 0, align: it.bind.align || 1, cells: it.bind.cells || 0,
+    dec: it.bind.dec || 0, align: (it.bind.align == null ? 1 : it.bind.align), cells: it.bind.cells || 0,
     pad: it.bind.pad ? 1 : 0, x: it.x, y: it.y,
     color: it.color, bg: it.bind.bg == null ? 0xFFFF : it.bind.bg,
     srcName: it.bind.name, fontName: it.fontTable?.name || it.bind.fontName || 'g_uiFontNum8x11',
@@ -1298,8 +1295,11 @@ ${staticDrawBlock(framed, planHasLzss(plan))}
   const taskC = taskCodeFor(plan, { lcdHeader: opt.lcdHeader, scrW: opt.scrW, scrH: opt.scrH })
   const fontC = fontFileFor(plan, { lcdHeader: opt.lcdHeader, coord16 })
   const fdata = fontDataFor(plan)      /* 数字字模: 按图层的「外部」选择并进素材文件 */
+  const ringItem = (plan?.items || []).find(i => i.kind === 'ring')
+  const ringGrad = ringItem ? buildRingGradHeader(ringItem.ring) : ''
   const files = [
     { name: 'ui_color.h', text: buildColorHeader(collectUsedColors(plan, plan.screen)) },
+    ...(ringGrad ? [{ name: 'ring_grad.h', text: ringGrad }] : []),
     { name: 'ui_assets_int.c', text: exportAssets(intA, { store: 'int', uitable: true, extra: fdata.int }) },
     { name: 'ui_assets_ext.c', text: exportAssets(extA, { store: 'ext', uitable: true, extra: fdata.ext }) },
     { name: 'ui_table.h', text: tableHeaderFor(plan, { coordMax }) },

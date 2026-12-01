@@ -12,7 +12,7 @@ import { ref, reactive, computed, watch, nextTick } from 'vue'
 import ColorField from './ColorField.vue'
 import {
   state, screen, addTextInstance, addSysInstance, updateInstance, removeInstance,
-  fontCells, fontGlyphValues, pushRecentColor, escCStr,
+  fontCells, fontGlyphValues, fontCharset, isStringFontAsset, pushRecentColor, escCStr,
   renderSysFontCanvas, sysGlowCanvas, WIN_FONTS, loadFontFile, numFontForSys,
   BUILTIN_FONTS, DEFAULT_FONT, weightsOf, weightName, fontInfo, isVariableFont, weightRangeOf,
   ensureFont, clearSysFontCache, asciiFontForSys, ASCII_PRINTABLE, ASCII_FIRST, ASCII_COUNT, glowCfg,
@@ -81,7 +81,7 @@ watch(() => [props.groupOpen, props.groupLayer], ([open, layer]) => {
   if (!open || !layer) return
   const l = layer
   const src = l.source === 'asset' ? 'asset' : 'system'
-  const aid = l.assetId || (src === 'asset' ? (state.assets.find(a => a.font && a.font.charset !== 'frames')?.id || null) : null)
+  const aid = l.assetId || (src === 'asset' ? (state.assets.find(a => isStringFontAsset(a))?.id || null) : null)
   Object.assign(draft, {
     id: null, source: src, content: 'fixed', assetId: aid,
     text: String(l.text ?? ''), family: l.family || DEFAULT_FONT,
@@ -144,10 +144,11 @@ const fontKnown = computed(() => new Set([...BUILTIN_FONTS.map(f => f.family), .
 const assetOptions = computed(() => state.assets.filter(a => !a.derivedText).map(a => ({
   id: a.id,
   name: a.name,
-  font: (a.font && a.font.charset !== 'frames') ? a.font : null,
+  /* 多帧素材带字符集 (font.text) 也算"可用字库": 多帧格式不变, 只是能按字符串拼字 */
+  font: isStringFontAsset(a) ? a.font : null,
 })))
 const asset = computed(() => state.assets.find(a => a.id === draft.assetId) || null)
-const fontReady = computed(() => !!(asset.value?.font && asset.value.font.charset !== 'frames'))
+const fontReady = computed(() => isStringFontAsset(asset.value))
 
 /* 数字用的字库: 跟这一层的字库素材走 (没字库才退回内置 ASCII 8×11) */
 const numFont = computed(() => {
@@ -565,9 +566,7 @@ const pvStyle = computed(() => ({
 
 /* ---- 函数名 → 生成的"按 ID 取图"调用函数 ---- */
 function fontCharsetOf(a) {
-  if (!a?.font) return ''
-  if (a.font.charset === 'ascii') { let s = ''; for (let c = 0x20; c <= 0x7E; c++) s += String.fromCharCode(c); return s }
-  return a.font.custom || ''
+  return a?.font ? fontCharset(a.font) : ''
 }
 const fnName = computed(() => sanitizeName(draft.name) || 'str1')
 const idCount = computed(() => {
@@ -902,7 +901,7 @@ function onMaskClick(e) {
                 <label>字库</label>
                 <select v-model="draft.assetId" style="flex: 1">
                   <option v-for="a in assetOptions" :key="a.id" :value="a.id">
-                    {{ a.name }}{{ a.font ? ' — 字库 ' + a.font.glyphW + '×' + a.font.glyphH : ' — 未拆分' }}
+                    {{ a.name }}{{ a.font ? ' — 字库 ' + a.font.glyphW + '×' + a.font.glyphH + (a.font.charset === 'frames' ? ' · 多帧+字符串' : '') : ' — 未拆分' }}
                   </option>
                 </select>
               </div>

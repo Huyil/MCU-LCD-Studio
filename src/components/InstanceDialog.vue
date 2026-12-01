@@ -567,11 +567,11 @@ const ZOOM_STEPS = [0.5, 1, 2, 4, 8]
             <div class="sec">字库 / 帧 (可选)</div>
             <div class="field-row">
               <label>状态</label>
-              <span v-if="asset?.font" class="tag font-ok">已拆分 {{ fontMeta(asset).count }}{{ asset.font.charset === 'frames' ? ' 帧' : ' 字' }} · {{ asset.font.glyphW }}×{{ asset.font.glyphH }}</span>
+              <span v-if="asset?.font" class="tag font-ok">已拆分 {{ fontMeta(asset).count }}{{ asset.font.charset === 'frames' ? (asset.font.text ? ' 帧 (带字符集)' : ' 帧') : ' 字' }} · {{ asset.font.glyphW }}×{{ asset.font.glyphH }}</span>
               <span v-else class="dim">未拆分 (长条图可切为帧或字符集)</span>
               <button @click="state.ui.dialogFontAssetId = draft.assetId">✂ 拆分…</button>
             </div>
-            <div class="dim note" v-if="asset?.font && asset.font.charset !== 'frames'">本素材仍按图片/帧放置; 也可用工具栏「＋文字」以字符串方式引用。</div>
+            <div class="dim note" v-if="asset?.font && (asset.font.charset !== 'frames' || asset.font.text)">本素材仍按图片/帧放置; 也可用工具栏「＋文字」以字符串方式引用。</div>
 
             <div class="sec sec-arr">
               <div class="arr-row1">

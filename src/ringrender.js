@@ -1454,9 +1454,9 @@ export function drawRing(ctx, inst, opts = {}) {
       const dx = x - cx
       let a = 0, cov = 0, fillW = 0, dSigned = 0, halfT = halfTPx, endCov = 1, endFillExt = false, frontExt = false
       let inRange = true, trackW = 1, relNow = 0
-      /* 分割: segRel = 相对弧起点的位置(°); segAA = 缝边过渡角宽(°); segCap = 本像素在端帽里
+      /* 分割: segRel = 相对弧起点的位置(°); segAA = 缝边过渡角宽(°)
        * (帽盘不参与分割, 否则圆帽会被切成碎块); aU = 圆的 0.5° 整数角 (同步/白斑共用) */
-      let segM = 1, segRel = 0, segAA = 0, segCap = false, aU = 0
+      let segM = 1, segRel = 0, segAA = 0, aU = 0
       if (rectSync) {
         /* ---- 圆角矩形环: 板子同式整数链路 (与固件 RING_SHAPE=1 逐像素一致) ----
          * 弧/白斑走**周长参数 s → 等效角 aU**;
@@ -1485,7 +1485,6 @@ export function drawRing(ctx, inst, opts = {}) {
           inRange = relS <= rectAG.rangeS
         }
         /* 范围外的轨道端帽也保持实心 (与理想路径的 rangeCapsOn 同一口径) */
-        if (!inRange && tw8 > 0) segCap = true
         /* 渐变位置: 矩形按周长等效角 aU 反推相对起点的弧长比例。
          * aU 同时给白斑用, 避免重复算一次 winding。 */
         const aU = (gradOn || glintOn) ? ringRectAngleU(sQ8r, rectGq) : 0
@@ -1504,7 +1503,6 @@ export function drawRing(ctx, inst, opts = {}) {
          * w8 —— 那会让帽边向页面底色(常为黑)淡出, 在轨道色上留一圈黑边
          * (用户现场: "圆帽旁边有黑色区域")。轨道覆盖到的地方 alpha 必须保持实心。 */
         const cap8 = ringRectCapW(dx, dy, rectAG)
-        if (cap8 > 0) segCap = true
         /* 范围内: 填充层盖在轨道层上 (帽边按 w8 混向轨道色, 不会露出一圈黑);
          * 范围外且落在帽盘里: 帽盘本身是实心 fill (不能混轨道端帽的红, 否则半个帽);
          * 其余范围外像素 (轨道端帽/残弧) 照旧按轨道色合成 */
@@ -1522,7 +1520,9 @@ export function drawRing(ctx, inst, opts = {}) {
         /* 覆盖 = 轨道 ∪ 填充 (填充盖在轨道上): tw8=255 时保持 255,
          * 范围外只剩端帽时才按 w8 向底色淡出 —— 与颜色同源, 端帽 AA 只衰减一次 */
         const aw8 = tw8 + (((255 - tw8) * w8 + 127) / 255 | 0)
-        if (segG && !segCap) segM = ringSegMaskDeg(segRel, segG.P, segG.gap, segAA, { phase: segG.phase })
+        /* 端帽也要被沟槽切: 沟槽是"画在端帽之后"的一层遮罩 (圆帽+分割是新组合,
+         * 以前为了帽盘实心跳过遮罩, 帽会盖住最后/第一条沟槽, 看着像一块亮斑)。 */
+        if (segG) segM = ringSegMaskDeg(segRel, segG.P, segG.gap, segAA, { phase: segG.phase })
         let a8 = (cov8r * aw8 + 127) / 255 | 0
         if (segG && segG.mode === 'cut') a8 = (a8 * segM + 0.5) | 0
         if (segG && segG.mode === 'groove') {
@@ -1676,7 +1676,6 @@ export function drawRing(ctx, inst, opts = {}) {
             tailU > 0 ? 0 : capWAt(endX, endY),
             capWAt(stX, stY, capR * capScale),
           )
-          if (cc > 0) segCap = true
           if (cc > fillW) fillW = cc
         }
       }
@@ -1689,12 +1688,13 @@ export function drawRing(ctx, inst, opts = {}) {
         }
         /* 拖尾时末端不画帽 —— 否则轨道端帽会从渐隐的填充尾巴下露出半个圆头 */
         const cw = Math.max(capWAt(stX, stY), tailU > 0 ? 0 : capWAt(rangeEndX, rangeEndY))
-        if (cw > 0) segCap = true
         if (cw > trackW) trackW = cw
       }
 
-      /* 分割遮罩: 端帽盘保持实心 (不切帽), 其余位置按角度周期算覆盖率 */
-      if (segG && !segCap) {
+      /* 分割遮罩: 端帽**也要**被沟槽切 (沟槽画在端帽之后)。
+       * 帽盘按带符号 rel 延续周期图案: 起点帽落在负角、末端帽越过 range,
+       * 这样帽上会露出对应的沟槽, 而不是一大块实心亮斑。 */
+      if (segG) {
         segM = ringSegMaskDeg(segRel, segG.P, segG.gap, segAA, { phase: segG.phase })
       }
       /* 端点外延 = 该端自己那一段的沟槽格: 强制定为 groove (不是纯 fill 亮条),
@@ -1765,9 +1765,6 @@ export function drawRing(ctx, inst, opts = {}) {
          * 过渡到填充色。**不能**在帽区直接取 fill 再把 alpha 降成 w8 —— 那会让
          * 帽边向页面底色(常为黑)淡出, 在轨道色上留一圈黑边 (参考工程 现场)。 */
         const capW = ringArcCapW(dx, dy, arcCfg)
-        if (capW > 0) { segCap = true; segM = 1 }
-        /* 范围外只剩轨道端帽时也保持实心 (与理想路径的 rangeCapsOn 同一口径) */
-        if (!inRange && trackW > 0 && fillW === 0) { segCap = true; segM = 1 }
         /* 覆盖 = 轨道 ∪ 填充 (填充盖在轨道上): tw8=255 时保持 255,
          * 范围外只剩端帽时才按 w8 向底色淡出 */
         const aw8 = tw8 + (((255 - tw8) * w8 + 127) / 255 | 0)

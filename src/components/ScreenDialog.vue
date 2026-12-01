@@ -140,7 +140,7 @@ function doResetBuiltin() {
             <summary class="dim">维护预设库<span v-if="presetMsg"> · {{ presetMsg }}</span></summary>
             <div class="field-row">
               <button @click="doRestoreBuiltin"
-                title="只补缺的内置分辨率 (1.28R 圆 / 1.2 方 / 1.9 / 1.14 / 3.2 吋各横竖两条 / 240x170 横竖), 自己加的预设不动">补内置</button>
+                title="只补缺的内置分辨率 (1.28R 圆 / 1.2 方 / 1.9 / 1.14 / 3.2 / 0.96 吋各横竖两条 / 240x170 横竖), 自己加的预设不动">补内置</button>
               <button class="danger" @click="doResetBuiltin"
                 title="整份恢复内置预设列表（自定义预设保留）—— 对内置项的改动会丢失">重置内置</button>
             </div>

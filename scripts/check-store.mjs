@@ -249,6 +249,56 @@ ok('hitInstance 无 proc 时退回包围盒', hitInstance(fake, 25, 40) === true
   }
 }
 
+/* ---- 5a2. 0.96吋 80x160 / 160x80 (ST7735S 小板): 内置两条 + 头部 include bsp_st7735s.h ---- */
+{
+  const { defaultPresets, syncBuiltinPresets } = await import('../src/defaults.js')
+  const all = defaultPresets()
+  const byId = (id) => all.find(p => p.id === id)
+  const v = byId('preset_bi_80x160')          /* 面板竖装 80x160 */
+  const hz = byId('preset_bi_160x80')         /* 转 90° = 160x80 横屏 */
+  ok('0.96吋 80x160 竖屏: 内置预设存在, id/name/w/h/吋数都对',
+     !!v && v.name === '80x160-竖' && v.w === 80 && v.h === 160 && v.inch === 0.96 && v.builtin === true,
+     v ? `${v.id} ${v.name} ${v.w}x${v.h} ${v.inch}吋` : 'missing')
+  ok('0.96吋 160x80 横屏: 内置预设存在, id/name/w/h/吋数都对',
+     !!hz && hz.name === '160x80-横' && hz.w === 160 && hz.h === 80 && hz.inch === 0.96 && hz.builtin === true,
+     hz ? `${hz.id} ${hz.name} ${hz.w}x${hz.h} ${hz.inch}吋` : 'missing')
+  ok('0.96吋 80x160: 头部 include bsp_st7735s.h (ST7735S 驱动), 并注明 24 列偏移由驱动内处理',
+     !!v && /#include\s+"bsp_st7735s\.h"/.test(v.header) && /24 列偏移由驱动内处理/.test(v.header) &&
+     !!hz && /#include\s+"bsp_st7735s\.h"/.test(hz.header) && /24 列偏移由驱动内处理/.test(hz.header),
+     v ? v.header.split('\n')[1] : 'missing')
+  /* 导出代码是按头部注释里的 #include 找 LCD 头的 (store.js 的 lcdHeader 正则) → 这两条必须认得出来 */
+  ok('0.96吋 80x160: 导出代码能从头注释里认出 LCD 头 = bsp_st7735s.h',
+     [v, hz].every(p => p && (p.header.match(/#include\s+"([^"]+)"/) || [])[1] === 'bsp_st7735s.h'))
+  ok('0.96吋 80x160: 其余字段与 mkScreen 现有产出一致 (非圆屏/黑底/u8/宏/RGB565)',
+     [v, hz].every(p => p && p.round === false && p.bg === 0x0000 && p.grayPack === 'u8' &&
+                       p.rgb888AsMacro === true && p.defaultFmt === 'RGB565' && p.footer === '' &&
+                       Object.keys(p.templates).join(',') === 'RGB565,RGB888,GRAY,TEXT,TEXTFN'))
+  ok('0.96吋 80x160: templates 是各自一份深拷贝 (改一条不影响别的预设)',
+     !!v && !!hz && v.templates !== hz.templates && v.templates !== all[0].templates &&
+     v.templates.RGB565 === all[0].templates.RGB565)
+  /* mkScreen 加了可选 opts, 老调用 (不传 opts) 必须逐字节不变 */
+  ok('mkScreen 老调用不变: 170x320 / 240x170 头部仍是 bsp_gc9a01.h',
+     /#include\s+"bsp_gc9a01\.h"/.test(byId('preset_bi_170x320').header) &&
+     /#include\s+"bsp_gc9a01\.h"/.test(byId('preset_bi_240x170').header))
+  /* id 稳定 + 名字不重复 (补装按 name 记账, 重名会互相顶掉) */
+  const names = all.map(p => p.name)
+  ok('内置预设: id 稳定 (两次调用一致) 且名字/id 都不重复',
+     JSON.stringify(all.map(p => p.id)) === JSON.stringify(defaultPresets().map(p => p.id)) &&
+     new Set(names).size === names.length && new Set(all.map(p => p.id)).size === all.length,
+     `${all.length} 条, 重名 ${names.length - new Set(names).size} 条`)
+  /* 补装: 老用户 (offered 里没有这两条) 会自动拿到; 已经给过的不再补 */
+  const r0 = syncBuiltinPresets([], [])
+  const r1 = syncBuiltinPresets([], ['80x160-竖', '160x80-横'])
+  ok('0.96吋 80x160: 老用户 (offered 为空) 补装时两条都会补出来',
+     r0.presets.some(p => p.id === 'preset_bi_80x160') && r0.presets.some(p => p.id === 'preset_bi_160x80') &&
+     r0.offered.includes('80x160-竖') && r0.offered.includes('160x80-横'),
+     `补了 ${r0.added} 条`)
+  ok('0.96吋 80x160: 已经 offered 过的不重复补 (用户删掉的不会再加回来)',
+     !r1.presets.some(p => p.id === 'preset_bi_80x160') && !r1.presets.some(p => p.id === 'preset_bi_160x80') &&
+     r1.added === r0.added - 2,
+     `补了 ${r1.added} 条 (offered 为空时 ${r0.added} 条)`)
+}
+
 /* ---- 5b. 「锁定屏幕中心」时环心不许跟着尺寸漂 (用户现场) ---- */
 {
   const { centerRingRect } = await import('../src/store.js')
@@ -514,6 +564,109 @@ ok('hitInstance 无 proc 时退回包围盒', hitInstance(fake, 25, 40) === true
   const inst = addInstance('a_fmt', 50, 50)
   ok('放置素材: 沿用素材自己的 defaultFmt (GRAY), 不被屏幕默认 RGB565 覆盖', inst?.fmt === 'GRAY', inst?.fmt)
   st.presets = keep.p; st.activePresetId = keep.a; st.assets = keep.assets; st.instances = keep.inst
+}
+
+/* ---- 11. 0.96吋 80x160 预设「真能用」: 切过去 → 导出链路拿到的尺寸与 LCD 头都对 ----
+ * (预设字段对 ≠ 导出对: 导出代码是按头部注释里的 #include 找 LCD 头的, 这里走一遍真导出) */
+{
+  const { state: st, screen, selectPreset, addRingInstance, exportLayer, exportProject } = await import('../src/store.js')
+  const keep = { p: st.presets, a: st.activePresetId, inst: st.instances }
+  for (const [id, w, h] of [['preset_bi_80x160', 80, 160], ['preset_bi_160x80', 160, 80]]) {
+    selectPreset(id)
+    const sc = screen.value
+    ok(`0.96吋 ${w}x${h}: 切到 ${id} 后屏幕参数生效 (尺寸/非圆屏/LCD 头)`,
+       sc.id === id && sc.w === w && sc.h === h && !sc.round && /bsp_st7735s\.h/.test(sc.header),
+       `${sc.id} ${sc.w}x${sc.h} round=${sc.round}`)
+    st.instances = []
+    addRingInstance()
+    let files = null, err = ''
+    try { files = exportLayer({}) } catch (e) { err = String((e && e.message) || e) }
+    const list = files ? (Array.isArray(files) ? files : (files.files || [])) : []
+    const txt = list.map(f => f.text || f.content || '').join('\n')
+    ok(`0.96吋 ${w}x${h}: 导出的 C include bsp_st7735s.h (不是 gc9a01)`,
+       !!files && /#include "bsp_st7735s\.h"/.test(txt) && !/#include "bsp_gc9a01\.h"/.test(txt),
+       err ? 'exportLayer 抛错: ' + err : `${list.length} 个文件`)
+    const meta = JSON.parse(exportProject()).meta
+    ok(`0.96吋 ${w}x${h}: 工程 JSON meta 记的是这块屏`, meta.w === w && meta.h === h, JSON.stringify(meta))
+  }
+  st.presets = keep.p; st.activePresetId = keep.a; st.instances = keep.inst
+}
+
+/* ---- 12. 图层「眼睛」: 只影响网页预览 (frameLayers/命中表), 图层数据与固件导出一律不动 ---- */
+{
+  const { state: st, addRingInstance: addRing, togglePreviewHidden, showAllPreviewHidden,
+          isPreviewHidden, previewHiddenCount, frameLayers, visibleInstances, removeInstance }
+    = await import('../src/store.js')
+  const keep = { inst: st.instances, pages: st.pages, hidden: st.hiddenLayers }
+  st.instances = []
+  st.pages = {}
+  const r1 = addRing()
+  /* 一个工程只允许一个环 (板子引擎单例), 第二层用一张"素材缺失"的图片占位:
+   * instanceProc 缺素材返回 null, 但 frameLayers/visibleInstances 仍会列出它, 够测显隐。 */
+  const r2 = { id: 'inst_eye_img', kind: 'image', name: 'img2', assetId: 'nope',
+               page: 0, x: 10, y: 10, w: 20, h: 20, fmt: 'RGB565', color: 0xFFFF,
+               mirror: false, frame: null, crop: { x: 0, y: 0 } }
+  st.instances.push(r2)
+  ok('眼睛: 默认全部可见 (预览图层表与命中表都含 2 层)',
+     frameLayers().length === 2 && visibleInstances.value.length === 2)
+  togglePreviewHidden(r1.id)
+  ok('眼睛: 关掉一层 → 预览不画它, 命中表同步少一层 (能点穿到下面)',
+     frameLayers().length === 1 && frameLayers()[0].inst.id === r2.id &&
+     visibleInstances.value.length === 1 && visibleInstances.value[0].id === r2.id)
+  ok('眼睛: 状态可查 (isPreviewHidden / previewHiddenCount)',
+     isPreviewHidden(r1.id) && !isPreviewHidden(r2.id) && previewHiddenCount.value === 1)
+  ok('眼睛: 只动预览标记, 图层数据一字不改 (图层还在, 坐标/页归属不变, 导出仍用 state.instances)',
+     st.instances.length === 2 && st.instances[0].id === r1.id && st.instances[0].x === r1.x &&
+     st.instances[0].page === r1.page)
+  togglePreviewHidden(r1.id)
+  ok('眼睛: 再点一下恢复显示', frameLayers().length === 2 && visibleInstances.value.length === 2)
+  togglePreviewHidden(r1.id)
+  showAllPreviewHidden()
+  ok('眼睛: 「全部显示」一次清空', previewHiddenCount.value === 0 && frameLayers().length === 2)
+  togglePreviewHidden(r1.id)
+  removeInstance(r1.id)
+  ok('眼睛: 删图层时隐藏标记一起清掉 (不留脏状态)',
+     !isPreviewHidden(r1.id) && previewHiddenCount.value === 0)
+  st.instances = keep.inst; st.pages = keep.pages; st.hiddenLayers = keep.hidden
+}
+
+/* ---- 13. 多帧素材 + 字符集: 保留多帧格式 (charset=frames), 同时可按字符串用 ---- */
+{
+  const { fontCharset, isStringFontAsset } = await import('../src/store.js')
+  const { FW_BUILTIN } = await import('../src/fwassets.js')
+  const ascii = FW_BUILTIN.find(b => b.id === 'ascii')
+  ok('固件 ASCII 字库: 仍是多帧素材 (charset=frames), 但带 95 字符映射',
+     ascii?.font?.charset === 'frames' && ascii.font.frames === 95 &&
+     ascii.font.text?.length === 95 && ascii.font.text[0] === ' ' && ascii.font.text[94] === '~')
+  ok('多帧素材带字符集: fontCharset 按字符映射 (空/缺省仍是纯帧, 不影响老素材)',
+     fontCharset({ charset: 'frames', text: 'ABC' }) === 'ABC' &&
+     fontCharset({ charset: 'frames' }) === '')
+  ok('isStringFontAsset: 普通字库 / 带字符集多帧 = 可字符串; 纯多帧图案 = 否',
+     isStringFontAsset({ font: { charset: 'ascii' } }) &&
+     isStringFontAsset({ font: { charset: 'frames', text: 'AB' } }) &&
+     !isStringFontAsset({ font: { charset: 'frames' } }) &&
+     !isStringFontAsset({ font: { charset: 'frames', text: '' } }) &&
+     !isStringFontAsset({}))
+}
+
+/* ---- 14. 复制图层: 文字层必须保留"可编辑"语义 (不能只丢一张 PNG) ---- */
+{
+  const { instanceCopyPayload } = await import('../src/store.js')
+  const txt = instanceCopyPayload({ id: 't', kind: 'text', assetId: 'fw_ascii', text: 'HELLO',
+    spacing: 2, color: 0x07FF, name: 'str_1' })
+  ok('复制: 字库文字 → kind=text + source=asset + assetId + 字符串 (不再退化成 image)',
+     txt.kind === 'text' && txt.source === 'asset' && txt.assetId === 'fw_ascii' &&
+     txt.text === 'HELLO' && txt.spacing === 2 && txt.params?.source === 'asset' &&
+     txt.params?.assetId === 'fw_ascii')
+  const sys = instanceCopyPayload({ id: 's', kind: 'image',
+    sysfont: { text: 'Hi', family: 'MiSans', size: 24, weight: 500 }, color: 0xFFFF })
+  ok('复制: 系统字 → kind=text + 字体参数; 普通图片 → kind=image + 参数',
+     sys.kind === 'text' && sys.source === 'system' && sys.params?.family === 'MiSans' &&
+     instanceCopyPayload({ id: 'i', kind: 'image', assetId: 'a1', fmt: 'GRAY', name: 'pic' }).kind === 'image')
+  ok('复制: payload 带 __lcdLayer 与素材引用 (同工程粘贴可复用素材, 不再生成 paste_xxx)',
+     txt.__lcdLayer === 1 &&
+     instanceCopyPayload({ id: 'i', kind: 'image', assetId: 'a1' }).assetId === 'a1' &&
+     instanceCopyPayload(null) === null)
 }
 
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')

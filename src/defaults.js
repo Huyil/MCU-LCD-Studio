@@ -12,10 +12,15 @@ const TPL_STD = {
   TEXTFN: 'void LCD_drawStr_{name}(uint8_t x, uint8_t y, const char *str, uint16_t color)\n{\n    static const char map_{name}[] = "{charset}";\n    for (; *str; str++, x += {gw}) {\n        const char *p = strchr(map_{name}, *str);\n        if (p) LCD_drawGrayImage(x, y, {gw}, {gh}, {pic}[p - map_{name}], color, 0);\n    }\n}',
 }
 /* 一个分辨率 = 横竖两个预设 (面板转 90° 就是另一个; 驱动里 MADCTL 的事, 导出只管 w/h)。
- * inch = 面板对角尺寸 (英寸, 只用来在预设列表里认屏; 导出不用它)。 */
-const mkScreen = (w, h, inch = 0) => {
+ * inch = 面板对角尺寸 (英寸, 只用来在预设列表里认屏; 导出不用它)。
+ * opts (可选, 不传 = 老行为):
+ *   include — 头部 #include 的 LCD 头文件名 (默认 bsp_gc9a01.h; ST7735S 这类屏写 bsp_st7735s.h)
+ *   note    — 额外说明, 写进头部注释 (如 "24 列偏移由驱动内处理") */
+const mkScreen = (w, h, inch = 0, opts = {}) => {
   const land = w > h
   const diag = inch ? `${inch}吋 ` : ''
+  const inc = opts.include || 'bsp_gc9a01.h'
+  const note = opts.note ? ` (${opts.note})` : ''
   return {
     id: `preset_bi_${w}x${h}`,       /* 内置项的**稳定 id** (写死在代码里): 不进 localStorage,
                                       * 工程文件里也只当引用; 自定义预设才用 uid('preset') */
@@ -27,7 +32,7 @@ const mkScreen = (w, h, inch = 0) => {
     grayPack: 'u8',                  // Gray 统一 8bit (LCD_drawGrayImage uint8_t 灰度)
     rgb888AsMacro: true,
     defaultFmt: 'RGB565',
-    header: `/* ${diag}${w}x${h} ${land ? '横屏' : '竖屏'} 布局导出 — LCD 头按实际驱动改这一行 */\n#include "bsp_gc9a01.h"`,
+    header: `/* ${diag}${w}x${h} ${land ? '横屏' : '竖屏'} 布局导出${note} — LCD 头按实际驱动改这一行 */\n#include "${inc}"`,
     footer: '',
     templates: JSON.parse(JSON.stringify(TPL_STD)),
   }
@@ -103,13 +108,17 @@ export function defaultPresets() {
     },
     /* ---- 新增分辨率: 每个都出「横屏 + 竖屏」两条 ----
      * 1.9吋 170x320 / 320x170 · 1.14吋 135x240 / 240x135 · 3.2吋 240x320 / 320x240
+     * 0.96吋 80x160 / 160x80 (ST7735S 小板: 面板竖装 80x160, 转 90° 就是 160x80 横屏)
      * 坐标/宽高用几位由**各屏自己的驱动**决定 (2026-09 决定): ST7735S 这类保持 uint8_t 不动;
      * 320 宽的屏换新驱动时按那个驱动的接口来, 不强制把现有原语加宽到 uint16_t。
-     * 预设里的 LCD 头默认写 bsp_gc9a01.h, 用哪块屏就改那一行。 */
+     * 预设里的 LCD 头默认写 bsp_gc9a01.h, 用哪块屏就改那一行 (ST7735S 的屏直接给 bsp_st7735s.h)。 */
     mkScreen(170, 320, 1.9), mkScreen(320, 170, 1.9),
     mkScreen(135, 240, 1.14), mkScreen(240, 135, 1.14),
     mkScreen(240, 320, 3.2), mkScreen(320, 240, 3.2),
     mkScreen(240, 170), mkScreen(170, 240),          /* 用户手上一块 240x170 的屏 (吋数未知, 不标) */
+    /* 0.96吋 80x160 ST7735S: 面板 80x160 竖装, col offset 24 由驱动内处理 (网页只管逻辑 w/h) */
+    mkScreen(80, 160, 0.96, { include: 'bsp_st7735s.h', note: '24 列偏移由驱动内处理' }),
+    mkScreen(160, 80, 0.96, { include: 'bsp_st7735s.h', note: '24 列偏移由驱动内处理' }),
   ]
 }
 

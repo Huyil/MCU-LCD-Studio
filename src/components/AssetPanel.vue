@@ -2,7 +2,8 @@
 import { ref, computed, watch } from 'vue'
 import { state, addAssetFile, removeAsset, getAssetImage, fontPreviewSrc, mergeAssetsToFrames,
   assetLibrary, adoptGlobalAsset, removeGlobalAsset, clearGlobalAssets, setAssetLibraryMode,
-  syncAssetsFromArchives, globalAssetKey, cloud, frameStripCount } from '../store.js'
+  syncAssetsFromArchives, globalAssetKey, cloud, frameStripCount,
+  isStringFontAsset, addTextInstance } from '../store.js'
 import FrameManageDialog from './FrameManageDialog.vue'
 
 const framesAssetId = ref('')          /* 非空 = 打开那个多帧素材的帧管理弹窗 */
@@ -96,6 +97,12 @@ function onDragStart(e, asset) {
   if (img?.complete) e.dataTransfer.setDragImage(img, 24, 24)
 }
 
+/** 带字符集的多帧素材 = 既是多帧图案, 又能按字符串用 → 一键放成文字层并打开文字弹窗 */
+function useAsText(a) {
+  if (!isStringFontAsset(a)) return
+  const inst = addTextInstance(a.id)
+  if (inst) state.ui.dialogTextId = inst.id
+}
 function clickAsset(asset) {
   /* 多帧素材: 单击**不弹放置窗**, 双击打开多帧画板; 要放置直接拖到屏幕。
    * 原来用 220ms 延迟等双击, 人手稍慢就先把放置窗打开了, 第二次点击落在遮罩上,
@@ -177,6 +184,12 @@ function onGlobalDragStart(e, it) {
   const img = getAssetImage(a)
   if (img?.complete) e.dataTransfer.setDragImage(img, 24, 24)
 }
+function useGlobalAsText(it) {
+  const a = adoptGlobalAsset(it.id)
+  if (!a) return
+  const inst = addTextInstance(a.id)
+  if (inst) state.ui.dialogTextId = inst.id
+}
 function openGlobalFrames(it) {
   const a = adoptGlobalAsset(it.id)
   if (a) framesAssetId.value = a.id
@@ -237,13 +250,16 @@ function clearLib() {
         @dragstart="onDragStart($event, a)"
         @click="clickAsset(a)"
         @dblclick.stop="dblAsset(a)"
-        :title="a.font?.charset === 'frames' ? `${a.name}  单帧 ${assetSizeText(a)} (整条 ${assetTotalText(a)})${assetFmt(a) ? ' · ' + assetFmt(a) : ''}\n双击: 打开多帧画板 · 拖动: 放到屏幕` : `${a.name}  ${a.w}×${a.h}\n单击: 放置并微调 · 拖动: 放到屏幕指定位置`"
+        :title="a.font?.charset === 'frames' ? `${a.name}  单帧 ${assetSizeText(a)} (整条 ${assetTotalText(a)})${assetFmt(a) ? ' · ' + assetFmt(a) : ''}\n双击: 打开多帧画板 · 拖动: 放到屏幕${a.font?.text ? ' · 点 T 按字符串用' : ''}` : `${a.name}  ${a.w}×${a.h}\n单击: 放置并微调 · 拖动: 放到屏幕指定位置`"
       >
         <img :src="(a.font && fontPreviewSrc(a)) || a.src" class="thumb" />
         <div class="meta">
           <div class="name">{{ a.name }}</div>
-          <div class="dim">{{ assetSizeText(a) }} <span v-if="assetFmt(a)" class="tag fmt-tag" title="这个素材默认的导出格式">{{ assetFmt(a) }}</span> <span v-if="a.derivedText" class="tag text-tag" title="由文字/系统字图层自动生成（只读快照；改文字会原地更新，可当普通图片拖到屏幕）">文字</span> <span v-if="a.font && (a.frameGroupDoc || a.font.charset !== 'frames')" class="tag font-tag" :title="a.frameGroupDoc ? '多帧画板素材, 双击继续编辑' : '已拆分为字库'">{{ a.frameGroupDoc ? '画板' : '字库' }}</span></div>
+          <div class="dim">{{ assetSizeText(a) }} <span v-if="assetFmt(a)" class="tag fmt-tag" title="这个素材默认的导出格式">{{ assetFmt(a) }}</span> <span v-if="a.derivedText" class="tag text-tag" title="由文字/系统字图层自动生成（只读快照；改文字会原地更新，可当普通图片拖到屏幕）">文字</span> <span v-if="a.font && (a.frameGroupDoc || a.font.charset !== 'frames' || a.font.text)" class="tag font-tag" :title="a.frameGroupDoc ? '多帧画板素材, 双击继续编辑' : (a.font.charset === 'frames' ? '多帧素材 + 字符集: 双击编辑帧, 点 T 可按字符串用' : '已拆分为字库')">{{ a.frameGroupDoc ? '画板' : '字库' }}</span></div>
         </div>
+        <button v-if="isStringFontAsset(a) && a.font?.charset === 'frames'" class="del text-btn"
+          title="按字符串用: 新建一个文字层 (文字弹窗里可改内容/字号); 多帧格式不变"
+          @click.stop="useAsText(a)">T</button>
         <button v-if="a.font?.charset === 'frames'" class="del frames-btn" title="帧管理: 排序 / 删除 / 插入"
           @click.stop="framesAssetId = a.id">≡</button>
         <button class="del danger" title="删除素材"
@@ -273,18 +289,20 @@ function clearLib() {
         @dragover="onDragOver" @dragleave="dragOver = false" @drop.prevent="onDropFiles">
         <div v-for="it in globalItems" :key="it.id" class="asset global-asset"
           draggable="true" @dragstart="onGlobalDragStart($event, it)" @click="useGlobal(it)" @dblclick.stop="dblGlobal(it)"
-          :title="it.asset.font?.charset === 'frames' ? `${it.asset.name}  单帧 ${assetSizeText(it.asset)} (整条 ${assetTotalText(it.asset)})${assetFmt(it.asset) ? ' · ' + assetFmt(it.asset) : ''}\n单击: 加入当前工程 · 双击: 打开多帧画板 · 拖动: 加入并拖到屏幕\n来源: ${originsText(it)}` : `${it.asset.name}  ${it.asset.w}×${it.asset.h}\n单击: 加入当前工程并放置 · 拖动: 加入并拖到屏幕\n来源: ${originsText(it)}`">
+          :title="it.asset.font?.charset === 'frames' ? `${it.asset.name}  单帧 ${assetSizeText(it.asset)} (整条 ${assetTotalText(it.asset)})${assetFmt(it.asset) ? ' · ' + assetFmt(it.asset) : ''}\n单击: 加入当前工程 · 双击: 打开多帧画板 · 拖动: 加入并拖到屏幕${it.asset.font?.text ? ' · 点 T 按字符串用' : ''}\n来源: ${originsText(it)}` : `${it.asset.name}  ${it.asset.w}×${it.asset.h}\n单击: 加入当前工程并放置 · 拖动: 加入并拖到屏幕\n来源: ${originsText(it)}`">
           <img :src="(it.asset.font && fontPreviewSrc(it.asset)) || it.asset.src" class="thumb" />
           <div class="meta">
             <div class="name">{{ it.asset.name }}</div>
             <div class="dim">{{ assetSizeText(it.asset) }}
               <span v-if="assetFmt(it.asset)" class="tag fmt-tag">{{ assetFmt(it.asset) }}</span>
               <span v-if="it.asset.derivedText" class="tag text-tag" title="由文字/系统字图层自动生成">文字</span>
-              <span v-if="it.asset.font && (it.asset.frameGroupDoc || it.asset.font.charset !== 'frames')" class="tag font-tag">{{ it.asset.frameGroupDoc ? '画板' : '字库' }}</span>
+              <span v-if="it.asset.font && (it.asset.frameGroupDoc || it.asset.font.charset !== 'frames' || it.asset.font.text)" class="tag font-tag">{{ it.asset.frameGroupDoc ? '画板' : '字库' }}</span>
               <span v-if="inProject(it)" class="tag inproj" title="当前工程里已有这个素材">已在工程</span>
             </div>
             <div class="origin" :title="(it.origins || []).join(' / ')">{{ originsText(it) }}</div>
           </div>
+          <button v-if="isStringFontAsset(it.asset) && it.asset.font?.charset === 'frames'" class="del text-btn"
+            title="按字符串用（会先把素材加入当前工程）" @click.stop="useGlobalAsText(it)">T</button>
           <button v-if="it.asset.font?.charset === 'frames'" class="del frames-btn" title="帧管理（会先把素材加入当前工程）"
             @click.stop="openGlobalFrames(it)">≡</button>
           <button v-if="!inProject(it)" class="del danger" title="从总素材库移除（不影响已加入工程的副本）"
@@ -386,6 +404,7 @@ function clearLib() {
 .global-asset > .del { opacity: .5; }
 .global-asset:hover > .del { opacity: 1; }
 .frames-btn { right: 20px; opacity: 0.85; } /* 帧管理 ≡: 常显 (只在多帧素材上出现) */
+.text-btn { right: 38px; opacity: .85; color: var(--accent); } /* 带字符集的多帧素材: 按字符串用 */
 .font-tag { color: var(--ok); border-color: var(--ok); font-size: 9px; vertical-align: 1px; }
 .text-tag { color: #e8b45a; border-color: #e8b45a; font-size: 9px; vertical-align: 1px; }
 .fmt-tag { color: var(--accent); border-color: var(--accent); font-size: 9px; vertical-align: 1px; }

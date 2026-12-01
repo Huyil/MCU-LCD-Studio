@@ -252,6 +252,10 @@ ok('统计数字正确 (动态数也报出来)', r.stat.int === 2 && r.stat.ext 
      pageIssuesFor({ items: [{ name: 'a', page: -1 }], pagePeriods: {} }).some(w => w.text.includes('-1 页')) &&
      pageIssuesFor({ items: [{ name: 'a', page: -4 }], pagePeriods: { '-4': {} } }).some(w => w.text.includes('定时跳转')) &&
      pageIssuesFor({ items: [{ name: 'a', page: 1 }], pagePeriods: { 1: { jumpMs: 500, jumpTo: 9 } } }).some(w => w.text.includes('目标页')))
+  ok('页面自检: 隐藏页不再进常驻警告 (面板改成几秒自动消失的浮层提示)',
+     pageIssuesFor({ items: [{ name: 'a', page: 0 }], pagePeriods: { 0: { hidden: true } } })
+       .every(w => !w.text.includes('已隐藏')) &&
+     pageIssuesFor({ items: [], pagePeriods: { 1: { hidden: true } } }).length === 0)
   ok('定时跳转目标不存在 → 生成的代码里不会起跳转定时器',
      !taskCodeFor({ items: [{ id: 'x', key: 'k', name: 'a', page: 1, x: 0, y: 0, color: 1, fmt: 1 }],
                     screen: { w: 240, h: 240 }, pagePeriods: { 1: { jumpMs: 500, jumpTo: 9 } } }).includes('g_uiJump'))

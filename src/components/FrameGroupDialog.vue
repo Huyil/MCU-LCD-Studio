@@ -15,6 +15,7 @@ import {
   state, screen, getAssetImage, fontPreviewSrc, addAssetFile, fontCells,
   addInstance, updateInstance, sysGlowCanvas, saveFrameAsset, DEFAULT_FONT,
   addBitmapAsset, readClipboardObject, fontGlyphValues, flushLocalPersistence,
+  writeClipboardPayload, isStringFontAsset,
 } from '../store.js'
 import { numFontFromGlyphs } from '../uiexport.js'
 import { renderNumCanvas } from '../imageproc.js'
@@ -26,6 +27,9 @@ const show = computed(() => !!state.ui.dialogFrameGroup)
 const doc = reactive({
   assetId: '', name: '', fmt: 'RGB565', w: 128, h: 128,
   frames: [], cur: 0, selId: '', overlay: 35, alpha: 100, zoom: 1,
+  /* 可选字符集 (与帧一一对应): 填了 → 仍是多帧素材, 但「＋文字」能按字符串拼字。
+   * 留空 = 纯多帧图案 (老行为)。固件 ASCII 8x14 就是 95 帧 + 0x20..0x7E。 */
+  text: '',
 })
 const cv = ref(null)
 const stageEl = ref(null)
@@ -102,7 +106,7 @@ async function reset() {
   textCache.clear()
   drag = null
   busy.value = ''
-  Object.assign(doc, { assetId: '', name: '', fmt: 'RGB565', w: 128, h: 128, frames: [], cur: 0, selId: '', overlay: 35, alpha: 100, zoom: 1 })
+  Object.assign(doc, { assetId: '', name: '', fmt: 'RGB565', w: 128, h: 128, frames: [], cur: 0, selId: '', overlay: 35, alpha: 100, zoom: 1, text: '' })
   const id = state.ui.frameGroupAssetId
   if (id) {
     const a = state.assets.find(x => x.id === id)
@@ -110,6 +114,7 @@ async function reset() {
       doc.assetId = a.id
       doc.name = a.name
       doc.fmt = a.defaultFmt || 'RGB565'
+      doc.text = typeof a.font?.text === 'string' ? a.font.text : ''
       if (a.frameGroupDoc?.frames?.length) {
         doc.w = Math.max(1, Math.round(a.frameGroupDoc.w || a.font?.glyphW || a.w || 1))
         doc.h = Math.max(1, Math.round(a.frameGroupDoc.h || a.font?.glyphH || a.h || 1))
@@ -165,20 +170,20 @@ function hasContent() {
 }
 function docSignature() {
   return JSON.stringify({
-    name: doc.name, fmt: doc.fmt, w: doc.w, h: doc.h, img: state._imgTick,
+    name: doc.name, fmt: doc.fmt, w: doc.w, h: doc.h, text: doc.text, img: state._imgTick,
     frames: doc.frames.map(f => ({ preview: !!f.preview, layers: f.layers.map(l => ({ ...l })) })),
     overlay: doc.overlay, alpha: doc.alpha,
   })
 }
 function historySnapshot() {
   return JSON.stringify({
-    w: doc.w, h: doc.h, name: doc.name, fmt: doc.fmt,
+    w: doc.w, h: doc.h, name: doc.name, fmt: doc.fmt, text: doc.text,
     frames: doc.frames, cur: doc.cur, selId: doc.selId, overlay: doc.overlay, alpha: doc.alpha,
   })
 }
 function historySignature() {
   return JSON.stringify({
-    w: doc.w, h: doc.h, name: doc.name, fmt: doc.fmt,
+    w: doc.w, h: doc.h, name: doc.name, fmt: doc.fmt, text: doc.text,
     frames: doc.frames.map(f => ({ preview: !!f.preview, layers: f.layers.map(l => ({ ...l })) })),
     overlay: doc.overlay, alpha: doc.alpha,
   })
@@ -202,7 +207,7 @@ function applyHistory(snap) {
   const d = JSON.parse(snap)
   suspendHistory = true
   doc.w = Math.max(1, Math.round(+d.w || 1)); doc.h = Math.max(1, Math.round(+d.h || 1))
-  doc.name = d.name || ''; doc.fmt = d.fmt || 'RGB565'
+  doc.name = d.name || ''; doc.fmt = d.fmt || 'RGB565'; doc.text = d.text || ''
   doc.overlay = Math.max(0, Math.min(100, Math.round(d.overlay ?? 35)))
   doc.alpha = Math.max(10, Math.min(100, Math.round(d.alpha ?? 100)))
   doc.frames = Array.isArray(d.frames) ? d.frames : []
@@ -700,6 +705,72 @@ function showPasteMsg(msg) {
   clearTimeout(pasteTimer)
   pasteTimer = setTimeout(() => { pasteMsg.value = '' }, 1600)
 }
+/* ---------- 复制选中层 (画板内 Ctrl+C) ----------
+ * ！以前画板里没有 Ctrl+C: 按下去走的是主界面的复制 (复制主画布选中的图层, 而且字库文字只会
+ *   被序列化成一张 PNG) —— 切到下一帧 Ctrl+V 就变成 paste_xxx 图片, 双击打不开文字编辑。
+ * 现在画板自己序列化选中的层: 文字层保留 source/assetId/text/字体参数, 图片层带上素材引用。 */
+function layerTextCanvas(l) {
+  if (!l || l.kind !== 'text') return null
+  return l.source === 'asset' ? assetTextCanvas(l) : sysGlowCanvas(textCfg(l))
+}
+function layerImageCanvas(l) {
+  const a = state.assets.find(x => x.id === l?.assetId)
+  if (!a) return null
+  let src = null
+  if (l.frame != null && a.font) src = fontCells(a)?.[l.frame]?.canvas || null
+  else src = getAssetImage(a)
+  if (!src) return null
+  const sw = src.naturalWidth || src.width || 0, sh = src.naturalHeight || src.height || 0
+  if (!sw || !sh) return null
+  const cv = document.createElement('canvas')
+  cv.width = Math.max(1, Math.round(l.w || sw))
+  cv.height = Math.max(1, Math.round(l.h || sh))
+  cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height)
+  return cv
+}
+function boardLayerPayload(l) {
+  if (!l) return null
+  const color = (l.color == null ? 0xFFFF : l.color) & 0xFFFF
+  const p = { __lcdLayer: 1, name: l.name || (l.kind === 'text' ? String(l.text || '文字') : '图层'), kind: l.kind, color }
+  let cv = null
+  if (l.kind === 'text') {
+    p.kind = 'text'
+    p.source = l.source === 'asset' ? 'asset' : 'system'
+    p.text = String(l.text || '')
+    if (p.source === 'asset') {
+      p.assetId = l.assetId || null
+      p.spacing = Math.round(+l.spacing || 0)
+      p.fullSet = !!l.fullSet
+      p.idFn = l.idFn !== false
+    } else {
+      for (const k of ['family', 'size', 'weight', 'bold', 'spacing', 'offsetY', 'lineGap',
+        'rampSigma', 'glowThresh', 'glowSigma', 'glowGain', 'glowFit']) {
+        if (l[k] !== undefined) p[k] = l[k]
+      }
+    }
+    p.params = { ...p }
+    delete p.params.__lcdLayer
+    cv = layerTextCanvas(l)     // 顺手给系统剪贴板一张 PNG (粘到别的程序也有图)
+  } else {
+    p.kind = 'image'
+    p.assetId = l.assetId || null
+    p.frame = l.frame == null ? null : l.frame
+    p.params = { kind: 'image', color }
+    cv = layerImageCanvas(l)
+  }
+  if (cv) { p.dataURL = cv.toDataURL('image/png'); p.w = cv.width; p.h = cv.height }
+  return p
+}
+async function copySelectedLayer() {
+  const l = selLayer.value
+  if (!l) { showPasteMsg('先在右栏选中一个图层'); return false }
+  const p = boardLayerPayload(l)
+  if (!p) return false
+  await writeClipboardPayload(p)
+  showPasteMsg(l.kind === 'text' ? '已复制文字层 (切到目标帧 Ctrl+V)' : '已复制图层 (切到目标帧 Ctrl+V)')
+  return true
+}
+
 async function pastePayload(p) {
   if (!p) return false
   commitHistory()
@@ -708,7 +779,27 @@ async function pastePayload(p) {
    * 不复制原图层的 id/名字, 也不覆盖已有图层。 */
   if (p.kind === 'text') {
     const style = p.params?.kind === 'text' ? { ...p.params } : {}
-    delete style.kind
+    /* 字库文字 (含"多帧+字符集"): 保留 assetId + 字符串 → 粘贴出来仍是可双击编辑的文字层 */
+    const wantAsset = p.source === 'asset' || style.source === 'asset'
+    const aid = p.assetId || style.assetId
+    const fa = wantAsset && aid ? state.assets.find(x => x.id === aid) : null
+    if (fa && isStringFontAsset(fa)) {
+      const l = {
+        id: nid('l'), kind: 'text', source: 'asset', assetId: fa.id,
+        text: String(p.text || style.text || '文字'),
+        spacing: Math.round(+(style.spacing ?? p.spacing) || 0),
+        fullSet: !!(style.fullSet ?? p.fullSet),
+        color: (style.color ?? p.color ?? 0xFFFF) & 0xFFFF,
+        x: 0, y: 0, w: 1, h: 1, visible: true,
+      }
+      refreshText(l)
+      centerLayer(l)
+      frame.layers.push(l)
+      doc.selId = l.id
+      nextTick(() => { drawPreview(); fitZoom() })
+      showPasteMsg('已粘贴新文字层 (双击可编辑)')
+      return true
+    }
     const l = {
       id: nid('l'), kind: 'text', source: 'system',
       text: String(p.text || style.text || '文字'),
@@ -733,12 +824,23 @@ async function pastePayload(p) {
     showPasteMsg('已粘贴新文字层')
     return true
   }
-  if (p.dataURL) {
-    const a = addBitmapAsset('paste_' + Date.now().toString(36), p.dataURL, p.w, p.h)
+  if (p.dataURL || p.assetId) {
+    /* 同一工程里的图片层: 直接复用原素材 (不再每次粘贴都生成一张 paste_xxx);
+     * 跨程序/跨工程的剪贴板只有 PNG → 才落到 addBitmapAsset。 */
+    const srcAsset = p.assetId ? state.assets.find(x => x.id === p.assetId) : null
+    let a = srcAsset
+    if (!a) {
+      if (!p.dataURL) return false
+      a = addBitmapAsset('paste_' + Date.now().toString(36), p.dataURL, p.w, p.h)
+    }
     if (!a) return false
+    const cells = a.font ? fontCells(a) : null
+    const frameIdx = (p.frame != null && cells?.length)
+      ? Math.max(0, Math.min(cells.length - 1, Math.round(+p.frame || 0))) : null
     const l = {
-      id: nid('l'), kind: 'image', assetId: a.id, frame: null,
-      w: a.w, h: a.h, x: 0, y: 0, visible: true,
+      id: nid('l'), kind: 'image', assetId: a.id, frame: frameIdx,
+      w: Math.max(1, Math.round(+p.w || a.w || 1)), h: Math.max(1, Math.round(+p.h || a.h || 1)),
+      x: 0, y: 0, visible: true,
     }
     centerLayer(l)
     frame.layers.push(l)
@@ -804,6 +906,7 @@ function onGroupKey(e) {
     return
   }
   if (key === 'y') { e.preventDefault(); redoBoard(); return }
+  if (key === 'c') { e.preventDefault(); copySelectedLayer(); return }
   if (key !== 'v') return
   /* 优先让 paste 事件同步拿 clipboardData; 120ms 内没来再走 read API */
   setTimeout(() => { if (Date.now() - pasteEventAt > 200) pasteClipboard() }, 120)
@@ -865,6 +968,13 @@ function downloadPreview() {
   const c = frameCanvas(curFrame.value, doc.fmt)
   downloadCanvasPng(imageFileName('framegroup', doc.name, c.width, c.height), c)
 }
+/** 字符集字数 (与帧数对比用; 不一致时保存会自动丢弃, 界面给出提示) */
+const docTextLen = computed(() => [...String(doc.text || '')].length)
+function fillAsciiText() {
+  let t = ''
+  for (let c = 0x20; c <= 0x7E; c++) t += String.fromCharCode(c)
+  doc.text = t
+}
 function dumpDoc() {
   return {
     w: doc.w, h: doc.h, overlay: doc.overlay, alpha: doc.alpha,
@@ -876,11 +986,16 @@ async function buildAsset() {
   const strip = stripCanvas()
   if (!strip) return null
   const n = doc.frames.length
+  /* 字符集: 只有与帧数一一对应时才写 (否则 fontCells 会按字符数切图, 直接错位)。
+   * 保留多帧格式 (charset:'frames') —— 这只是多带一份映射, 不改变多帧素材本身。 */
+  const textLen = [...String(doc.text || '')].length
+  const text = textLen === n ? String(doc.text || '') : ''
   const res = saveFrameAsset(doc.assetId, {
     name: (doc.name || 'frames').trim(),
     src: strip.toDataURL('image/png'),
     w: strip.width, h: strip.height,
-    font: { glyphW: doc.w, glyphH: doc.h, charset: 'frames', dir: 'col', frames: n },
+    font: { glyphW: doc.w, glyphH: doc.h, charset: 'frames', dir: 'col', frames: n,
+            ...(text ? { text } : {}) },
     frameGroupDoc: dumpDoc(),
     defaultFmt: doc.fmt,
   })
@@ -998,6 +1113,12 @@ async function toLibrary() {
                 <button @click="downloadPreview" title="按当前画布和导出格式 (RGB565/GRAY) 存当前帧 PNG; 残影/选框/预览透明度不导出">⤓ 图片下载</button>
               </div>
               <div class="row">
+                <label title="可选: 每一帧对应的字符 (按帧顺序)。填了以后仍是多帧素材, 但可以在「＋文字」里按字符串引用它; 留空 = 纯多帧图案">字符集
+                  <input class="mono" v-model="doc.text" style="width: 220px" placeholder="可选, 留空 = 纯多帧" /></label>
+                <button class="mini" @click="fillAsciiText" title="填入 0x20..0x7E 共 95 个可打印 ASCII (与固件 ASCII 8x14 字条一致)">填 ASCII</button>
+                <span v-if="docTextLen" class="tag mono" :class="{ warn: docTextLen !== doc.frames.length }">{{ docTextLen }} 字 / {{ doc.frames.length }} 帧</span>
+              </div>
+              <div class="row">
                 <span class="dim">放到屏幕后默认导出所有帧; 不要全帧可在图层 ⚙ 里取消。</span>
                 <span v-if="pasteMsg" class="tag" style="color: var(--ok); border-color: var(--ok)">{{ pasteMsg }}</span>
                 <span class="tag" style="color: var(--text-dim)"
@@ -1065,7 +1186,7 @@ async function toLibrary() {
                 <label>H <input class="mono" type="number" min="1" v-model.number="selLayer.h" @change="clampLayer" /></label>
               </div>
             </div>
-            <div class="dim note">拖动素材可放到存储框外 (预览压暗区); 「自动设置尺寸」按所有可见素材的外接矩形收框。叠加帧只影响预览, 各帧数据仍独立。Ctrl+V 会新建一个图层 (文字层带复制来的样式参数)。</div>
+            <div class="dim note">拖动素材可放到存储框外 (预览压暗区); 「自动设置尺寸」按所有可见素材的外接矩形收框。叠加帧只影响预览, 各帧数据仍独立。Ctrl+C 复制右栏选中的图层 · Ctrl+V 在当前帧新建一个图层 (文字层仍可双击编辑)。</div>
           </div>
         </div>
       </div>
@@ -1103,6 +1224,7 @@ async function toLibrary() {
 .range { flex: 1; max-width: 260px; accent-color: var(--accent); }
 .docbar { flex: none; border-top: 1px solid var(--border); padding-top: 5px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
 .docbar .row { display: flex; align-items: center; gap: 7px; }
+.tag.warn { color: var(--warn); border-color: var(--warn); }
 .docbar input[type=number] { width: 62px; }
 .frame-list { flex: none; max-height: 180px; min-height: 70px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
 .frow, .lrow { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }

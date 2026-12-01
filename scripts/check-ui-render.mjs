@@ -348,6 +348,36 @@ try {
      /PAGE_SPECIAL\[n\] \|\| '特殊页'\} 是固件状态机用的特殊页, 不能删除/.test(expSrc))
   ok('页面块/图层行: 隐藏页在按钮上打叉 (line-through) —— 一眼看出哪页被隐藏',
      /\.pbtn\.hidden \{ text-decoration: line-through/.test(expSrc))
+  /* ---- 图层「眼睛」: 放在「页面」列表里, 每页列出本页图层, 眼只切网页预览显隐 ----
+   * (为了分辨同页叠在一起的层; 导出 C / 工程 JSON / 存档必须照旧) */
+  ok('页面块: 每页列出本页图层 + 眼睛开关 (点名字选中该层)',
+     (exp.match(/class="eyebtn"/g) || []).length >= 1 &&
+     /class="lchip"/.test(exp) && /togglePreviewHidden\(it\.id\)/.test(expSrc) &&
+     /isPreviewHidden\(it\.id\)/.test(expSrc) && /pageInstances\(pg\.n\)/.test(expSrc) &&
+     /@click="state\.ui\.selectedId = it\.id"/.test(expSrc))
+  {
+    /* ! 必须用同一个 SSR 模块实例: 原生 import 会再加载一份 store, 面板看不到它的状态 */
+    store.togglePreviewHidden('v1')
+    const expHidden = await render(Export)
+    /* SSR 可能把动态 class 排在静态 class 前面 ("off lchip"), 所以按 class 词表判断 */
+    const chipOff = [...expHidden.matchAll(/class="([^"]*)"/g)]
+      .some(m => /\blchip\b/.test(m[1]) && /\boff\b/.test(m[1]))
+    ok('页面块: 眼睛关掉后该层标 off + 顶部出现「预览里隐藏了 1 层 / 全部显示」(并写明只影响预览)',
+       chipOff && expHidden.includes('预览里隐藏了 1 层') &&
+       expHidden.includes('全部显示') && expHidden.includes('只影响网页预览') &&
+       /showAllPreviewHidden\(\)/.test(expSrc))
+    store.showAllPreviewHidden()
+    const expBack = await render(Export)
+    ok('页面块: 点「全部显示」恢复 (off 标记消失)', !/class="lchip off/.test(expBack))
+  }
+  ok('图层行: 眼睛开关只在「页面」列表里 (不在图层行重复), 不占图层行空间',
+     (expSrc.match(/class="eyebtn"/g) || []).length === 1)
+  /* 隐藏页的说明: 原来常驻在警告区, 现在改成几秒自动消失的浮层 (点一下也能关) */
+  ok('页面块: 隐藏页说明改成自动消失的浮层提示 (不再常驻警告区)',
+     /class="pmsg"/.test(expSrc) && /function showPageMsg/.test(expSrc) &&
+     /pageMsg\.value = ''/.test(expSrc) && /@click="dismissPageMsg"/.test(expSrc) &&
+     /setTimeout\(\(\) => \{ pageMsg\.value = '' \}, 4200\)/.test(expSrc) &&
+     !/已隐藏 — 板子上/.test(fs.readFileSync(new URL('../src/layerexport.js', import.meta.url), 'utf8')))
   ok('图层行: 帧选择不禁用 (还没勾数字)', !/class="fnum"[^>]*disabled/.test(exp))
 
   /* 数字层 (由「＋文字」弹窗选的) 在图层行只显示状态, 不给在这里改成数字 */
@@ -671,6 +701,16 @@ try {
   ok('圆环对话框: 分割点滑杆 0..10 (0=段末 / 5=槽中 / 10=下段起点)',
      /v-model\.number="draft\.ring\.segSplit"/.test(ring) && ring.includes('分割点') &&
      ring.includes('RING_SEG_SPLIT_X10'))
+  /* 段数 = 总段数, 亮段数 = 进度换算; 两个概念不再混在同一行 */
+  ok('圆环对话框: 段数行显示「总段数 + 亮 X/N 段」, 不再把进度满档/当前混进来',
+     ring.includes('亮 {{ segExport.lit }} / {{ segExport.n }} 段') &&
+     !/满档 \{\{ progSteps \}\} \/ 当前 \{\{ progValue \}\}/.test(ring))
+  ok('圆环对话框: 「亮段进度」满档/当前可直接手输 (40/40、30/30), 不再只是只读的 35/35',
+     ring.includes('>亮段进度<') && !ring.includes('>预览位置<') && !ring.includes('>进度位置<') &&
+     /v-model\.number="draft\.ring\.steps"[^>]*style="width: 56px"/.test(ring) &&
+     /v-model\.number="draft\.ring\.value"[^>]*style="width: 56px"/.test(ring) &&
+     ring.includes('40/40、30/30') && ring.includes('满档 / 当前 · 亮') &&
+     /if \(Number\(draft\.ring\.value\) > v\) draft\.ring\.value = v/.test(ring))
   /* 实时预览缩放 */
   ok('圆环对话框: 实时预览可缩放 (1×..6× 按钮, 适配复位, 不抢滚轮)',
      /const pvZoom = ref\(1\)/.test(ring) && /function setPvZoom/.test(ring) &&
@@ -759,9 +799,9 @@ try {
      /removeGradStop/.test(ring) && /trackGrad/.test(ring) && /fillGrad/.test(ring))
   {
     const st = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8')
-    ok('渐变导出: 板端仍是单色, RING_ARC_TRACK/FILL_DEF 取 0% 首点并在摘要里标注',
-       /ringGradStops\(r\.trackGrad\)/.test(st) && /ringGradStops\(r\.fillGrad\)/.test(st) &&
-       /0% 停靠点/.test(st) && ring.includes('网页渐变') && /exportFlatColor/.test(ring))
+    ok('渐变导出: ring_config 仍取 0% 平色兜底, 但额外生成 ring_grad.h 采样整条填充渐变',
+       /ringGradStops\(r\.fillGrad\)/.test(st) && /buildRingGradHeader/.test(st) &&
+       ring.includes('ring_grad.h') && /exportFlatColor/.test(ring))
   }
 }
 
@@ -1048,6 +1088,65 @@ for (const name of ['InstanceDialog', 'TextDialog', 'RingDialog', 'FontSplitDial
   const imp = (/import\s*\{([\s\S]*?)\}\s*from\s*'\.\.\/store\.js'/.exec(ea) || [])[1] || ''
   ok('ExportAllButton: 用了 screen.value 就必须 import screen (防挂载时 ReferenceError)',
      !/\bscreen\.value\b/.test(ea) || /\bscreen\b/.test(imp))
+}
+
+/* ---- 多帧素材 + 字符集 (font.text): 保留多帧格式, 同时可按字符串渲染 ----
+ * 背景: 固件 ASCII 8x14 在编辑器里是 95 帧的多帧素材; 以前 frames 没有字符映射,
+ * 「＋文字」直接把它排除 → 只能当图案逐帧放, 不能按字符串拼。 */
+{
+  const dlg = fs.readFileSync(new URL('../src/components/TextDialog.vue', import.meta.url), 'utf8')
+  const ap = fs.readFileSync(new URL('../src/components/AssetPanel.vue', import.meta.url), 'utf8')
+  const fgd = fs.readFileSync(new URL('../src/components/FrameGroupDialog.vue', import.meta.url), 'utf8')
+  const fsd = fs.readFileSync(new URL('../src/components/FontSplitDialog.vue', import.meta.url), 'utf8')
+  const storeSrc = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8')
+  const fw = fs.readFileSync(new URL('../src/fwassets.js', import.meta.url), 'utf8')
+  const inst = fs.readFileSync(new URL('../src/components/InstanceDialog.vue', import.meta.url), 'utf8')
+  ok('多帧 + 字符集: 固件 ASCII 8x14 带 95 字符映射 (仍是 charset=frames)',
+     /ASCII_95/.test(fw) && /a\.id === 'ascii' \? \{ text: ASCII_95 \}/.test(fw) &&
+     /charset: 'frames'/.test(fw))
+  ok('多帧 + 字符集: 「＋文字」把 frames+text 当可用字库 (下拉选项 + 固定文本/数字)',
+     /isStringFontAsset\(a\) \? a\.font : null/.test(dlg) &&
+     /const fontReady = computed\(\(\) => isStringFontAsset\(asset\.value\)\)/.test(dlg) &&
+     /fontCharset\(a\.font\)/.test(dlg) && /多帧\+字符串/.test(dlg))
+  ok('多帧 + 字符集: 素材卡多一个 T 按钮 (一键按字符串放) + 字库标签',
+     /function useAsText/.test(ap) && /class="del text-btn"/.test(ap) &&
+     /addTextInstance\(a\.id\)/.test(ap) && /a\.font\.text/.test(ap))
+  ok('多帧 + 字符集: 多帧画板保存时保留字符集 (帧数一致才写, 不一致丢弃并提示)',
+     /doc\.text = typeof a\.font\?\.text === 'string'/.test(fgd) &&
+     /const text = textLen === n \? String\(doc\.text \|\| ''\) : ''/.test(fgd) &&
+     /\.\.\.\(text \? \{ text \} : \{\}\)/.test(fgd) && /fillAsciiText/.test(fgd))
+  ok('多帧 + 字符集: 字库拆分「帧拆分」可填字符集 + 字数/帧数校验',
+     /v-model="f\.text"/.test(fsd) && /function fillAsciiText/.test(fsd) &&
+     /frameTextLen\.value !== cellCount\.value/.test(fsd) &&
+     /if \(isFrames\.value\) font\.text = String\(f\.text \|\| ''\)/.test(fsd))
+  ok('多帧 + 字符集: 属性弹窗把它标成「帧 (带字符集)」并提示可用「＋文字」',
+     /带字符集/.test(inst) && /asset\.font\.text/.test(inst))
+  ok('多帧 + 字符集: 导出链路不再排除 frames+text (按字符串字库出字模表)',
+     /export function isStringFontAsset/.test(storeSrc) &&
+     /if \(isStringFontAsset\(a\)\) \{/.test(storeSrc) &&
+     /fontCharset\(asset\.font\)/.test(storeSrc))
+}
+
+/* ---- 多帧画板复制/粘贴: 复制画板选中的层, 文字层保留可编辑语义 ----
+ * 现场: 复制上一帧的图层, 到下一帧 Ctrl+V, 得到一张 paste_xxx 图片 (双击打不开文字编辑)。 */
+{
+  const fgd = fs.readFileSync(new URL('../src/components/FrameGroupDialog.vue', import.meta.url), 'utf8')
+  const storeSrc = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8')
+  ok('多帧画板: Ctrl+C 复制右栏选中的图层 (不再走主界面复制)',
+     /if \(key === 'c'\) \{ e\.preventDefault\(\); copySelectedLayer\(\); return \}/.test(fgd) &&
+     /async function copySelectedLayer/.test(fgd) && /function boardLayerPayload/.test(fgd) &&
+     /writeClipboardPayload/.test(fgd))
+  ok('多帧画板: 粘贴字库文字 → 仍是可双击编辑的文字层 (assetId+text 保留)',
+     /wantAsset = p\.source === 'asset'/.test(fgd) && /isStringFontAsset\(fa\)/.test(fgd) &&
+     /source: 'asset', assetId: fa\.id/.test(fgd) && /双击可编辑/.test(fgd))
+  ok('复制序列化: 字库文字保留 source/assetId/text; 系统字/图片也各有语义 (store 一处生成)',
+     /export function instanceCopyPayload/.test(storeSrc) &&
+     /inst\.kind === 'text'/.test(storeSrc) && /p\.source = 'asset'/.test(storeSrc) &&
+     /export async function writeClipboardPayload/.test(storeSrc) &&
+     /export async function copySelectedToClipboard[\s\S]{0,1600}?const p = instanceCopyPayload\(inst\)/.test(storeSrc))
+  ok('多帧画板: 同工程图片粘贴复用原素材 (仅跨程序剪贴板才建 paste_xxx)',
+     /const srcAsset = p\.assetId \? state\.assets\.find/.test(fgd) &&
+     /if \(!a\) \{[\s\S]{0,140}addBitmapAsset\('paste_'/.test(fgd))
 }
 
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')

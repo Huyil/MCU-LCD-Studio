@@ -6,6 +6,7 @@
  *   2) ring_tables.h 的 ringAtanTab / ringRecip: JS 生成器逐项同口径
  *      (参考 Python 生成器虽然加载了这两张表, 但主循环用的是 atan2 → 这里只对齐表);
  *   3) golden 对拍: 用示例 ring 参数生成, 与 examples/.../ring_seg_spans.h 逐字节相同
+ *      (示例 70 段 1041 行 = 5347 B)
  *      (banner:'tool' = 与 Python 完全相同的出处行); 网页 banner 只允许差第 1 行;
  *   4) 适用条件: 圆角矩形 / 无圆环 / 分段关 / 相位非 0 / 表内坐标越界 / 指纹不符 都跳过;
  *   5) 一键导出 (exportLayer) 真的把 ring_seg_spans.h 写进文件列表, 且 9 个几何指纹
@@ -97,7 +98,7 @@ const SC = { w: 240, h: 240 }
      js.ok && js.header === gold,
      js.ok ? `${js.header.length} B / golden ${gold.length} B` : js.reason)
   ok('golden: 行数/段数/表大小与示例头注释一致',
-    js.ok && js.rows === 1042 && js.segs === 70 && js.bytes === 5352 && js.maxN === 19,
+    js.ok && js.rows === 1041 && js.segs === 70 && js.bytes === 5347 && js.maxN === 19,
     js.ok ? `${js.rows} 行 / ${js.bytes} B / maxN ${js.maxN}` : '')
   ok('表大小公式: 行数×5B + (N+1)×2B',
     js.ok && js.bytes === js.rows * 5 + (js.segs + 1) * 2,
@@ -122,14 +123,66 @@ const SC = { w: 240, h: 240 }
     const m = txt.match(/ringSegRowOfs[\s\S]*?\{([\s\S]*?)\}/)
     return m ? m[1].match(/-?\d+/g).map(Number) : []
   }
-  ok('golden: ringSegRows 1042 行逐项相等', JSON.stringify(rowsOf(web.header)) === JSON.stringify(rowsOf(gold)))
+  ok('golden: ringSegRows 1041 行逐项相等', JSON.stringify(rowsOf(web.header)) === JSON.stringify(rowsOf(gold)))
   ok('golden: ringSegRowOfs 71 项逐项相等, 单调不减, 末项 = 行数',
     JSON.stringify(ofsOf(web.header)) === JSON.stringify(ofsOf(gold)) &&
     ofsOf(web.header).every((v, i, arr) => i === 0 || v >= arr[i - 1]) &&
-    ofsOf(web.header).at(-1) === 1042)
+    ofsOf(web.header).at(-1) === 1041)
   ok('指纹宏 9 项与示例 ring_config.h 同值',
     fingerprintMatches(web.header, fs.readFileSync(
       path.join(ROOT, 'examples/render-port/code/lcd/ring_config.h'), 'utf8')))
+}
+
+/* ============================================================
+ * 3b) 覆盖回归: 表必须覆盖 ring_paint_band 的**连续 Q8** 判定
+ *     2026-11 现场 (DR2161): 表按 0.5° 量化取列时, 弧末端 0.25° 内的像素被
+ *     四舍五入到 rel==RANGE 丢掉; 最后一段没有下一段认领这一列 → 快路径擦/画
+ *     碰不到, 降档残留、升回满档末端缺像素/锯齿。这里直接按固件的
+ *     a0 = arcStart*128 + seg*P_Q8 / BODY_Q8 口径逐像素验覆盖。
+ * ============================================================ */
+{
+  const js = buildRingSegSpans(inst, SC, { banner: 'tool' })
+  const txt = js.ok ? js.header : ''
+  const rows = [...txt.matchAll(/\{ *(\d+), *(\d+), *(\d+), *(\d+), *(\d+) \},/g)]
+    .map(m => m.slice(1).map(Number))
+  const ofs = [...(txt.match(/ringSegRowOfs\[[\s\S]*?\{([\s\S]*?)\};/) || [null, ''])[1]
+    .matchAll(/\d+/g)].map(m => Number(m[0]))
+  const covered = (seg, y, x) => {
+    for (let i = ofs[seg]; i < ofs[seg + 1]; i++) {
+      const [yy, xb, nb, xg, ng] = rows[i]
+      if (yy !== y) continue
+      if (x >= xb && x < xb + nb) return 'body'
+      if (ng && x >= xg && x < xg + ng) return 'gap'
+    }
+    return null
+  }
+  const P_Q8 = Math.floor((41667 * 256 + 5000) / 10000)
+  const B_Q8 = Math.floor((25000 * 256 + 5000) / 10000)
+  const ANG = 720, RAD = 180 / Math.PI
+  const mod = (v, p) => ((v % p) + p) % p
+  let check = 0, uncovered = 0, flagWrong = 0, lastEnd = 0
+  for (let y = 0; y < 240; y++) {
+    for (let x = 0; x < 240; x++) {
+      const dx = x - 119, dy = y - 119
+      const r2 = dx * dx + dy * dy
+      if (r2 < 100 * 100 || r2 > 117 * 117) continue
+      const relQ8 = mod(Math.atan2(dy, dx) * RAD * 2 - 250, ANG) * 128
+      if (relQ8 > 580 * 128 + 1e-6) continue
+      const seg = Math.min(69, Math.floor(relQ8 / P_Q8))
+      const body = (relQ8 - seg * P_Q8) < B_Q8 + 1e-6
+      if (seg === 69 && relQ8 > (580 - 1) * 128) lastEnd++
+      const got = covered(seg, y, x)
+      check++
+      if (!got) uncovered++
+      else if ((got === 'body') !== body) flagWrong++
+    }
+  }
+  ok('覆盖: 连续 Q8 弧内每个像素都进表 (末段高角端不再漏列)',
+    js.ok && check > 9000 && uncovered === 0, `${check} px / 漏 ${uncovered}`)
+  ok('覆盖: 段体/缝标记与连续 Q8 判定一致 (边界像素也归对段)',
+    js.ok && flagWrong === 0, `标记不符 ${flagWrong}`)
+  ok('覆盖: 末段最后 0.5° 的像素确实进表 (以前 0.5° 量化会整列丢掉)',
+    js.ok && lastEnd > 0 && uncovered === 0, `末段尾列 ${lastEnd} px`)
 }
 
 /* ============================================================
@@ -158,7 +211,7 @@ const SC = { w: 240, h: 240 }
   /* 屏幕比 256 大不一定不行: 只要实际落进表里的 x/y <=255 就能用 */
   const wide = buildRingSegSpans(inst, { w: 320, h: 240 })
   ok('320×240 屏 + 环在左半边 (实际坐标 <=255) → 仍可生成',
-    wide.ok && wide.bytes === 5352, wide.ok ? `${wide.bytes} B` : wide.reason)
+    wide.ok && wide.bytes === 5347, wide.ok ? `${wide.bytes} B` : wide.reason)
   const shifted = buildRingSegSpans({ ...inst, x: 200 }, { w: 320, h: 240 })
   ok('环移到 x>255 后越出 uint8 字段 → 跳过 (code=coord-overflow), 不写截断表',
     !shifted.ok && shifted.code === 'coord-overflow', shifted.reason)
@@ -200,15 +253,15 @@ const SC = { w: 240, h: 240 }
   state.instances = [inst]
 
   const est = estimateRingSpans()
-  ok('面板估算 = 5352 B / 1042 行 (与真正导出的表同一份生成器)',
-    est.ok && est.bytes === 5352 && est.rows === 1042, JSON.stringify(est))
+  ok('面板估算 = 5347 B / 1041 行 (与真正导出的表同一份生成器)',
+    est.ok && est.bytes === 5347 && est.rows === 1041, JSON.stringify(est))
 
   const { files, stat } = exportLayer()
   const byName = Object.fromEntries(files.map(f => [f.name, f.text]))
   ok('一键导出包含 ring_seg_spans.h (与 ring_config.h 同一次)',
     !!byName['ring_seg_spans.h'] && !!byName['ring_config.h'])
   ok('导出统计带 ringSpans (面板/状态行用)', stat.ringSpans && stat.ringSpans.ok &&
-    stat.ringSpans.bytes === 5352 && stat.ringSpans.rows === 1042)
+    stat.ringSpans.bytes === 5347 && stat.ringSpans.rows === 1041)
   ok('导出文件的 9 个几何指纹与 ring_config.h 逐项相等',
     fingerprintMatches(byName['ring_seg_spans.h'], byName['ring_config.h']))
   ok('导出的表与 golden 数据区逐行相同 (仅出处行不同)',
@@ -233,7 +286,7 @@ const SC = { w: 240, h: 240 }
       if (lines.length) lines[0] = gold[0]
       ok('示例工程 lcd-project.json 的真实圆环 → 导出表与 golden 数据区逐行相同',
         !!mine && lines.join('\n') === gold.join('\n') &&
-        pr.stat.ringSpans && pr.stat.ringSpans.bytes === 5352)
+        pr.stat.ringSpans && pr.stat.ringSpans.bytes === 5347)
     }
   }
   state.instances = [inst]

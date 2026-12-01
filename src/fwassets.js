@@ -102,13 +102,19 @@ export function fwStripDataURL(id, color = 0xFFFFFF, bg = 0x000000) {
   return cv.toDataURL('image/png')
 }
 
+/** 内置 ASCII 8x14 = 95 帧, 按 0x20..0x7E 排列。
+ *  保留多帧格式 (charset:'frames'), 额外带 font.text 字符集 ⇒ 编辑器里「＋文字」可按字符串用;
+ *  没有字符集的普通多帧素材仍是纯图案 (按帧显示)。 */
+const ASCII_95 = Array.from({ length: 95 }, (_, i) => String.fromCharCode(0x20 + i)).join('')
+
 /** 进编辑器的登记表: 每组素材一个"字库型"素材 (含 glyph 尺寸与字符集) */
 export const FW_BUILTIN = ASSETS.map(a => ({
   id: a.id,
   name: '固件·' + a.label + (a.frames > 1 ? ' [字库]' : ''),
   font: a.font
     ? { ...a.font, frames: a.frames, dir: 0 }
-    : { glyphW: a.w, glyphH: a.h, charset: 'frames', frames: a.frames, dir: 0 },
+    : { glyphW: a.w, glyphH: a.h, charset: 'frames', frames: a.frames, dir: 0,
+        ...(a.id === 'ascii' ? { text: ASCII_95 } : {}) },
 }))
 
 /**

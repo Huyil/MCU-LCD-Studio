@@ -604,7 +604,9 @@ fs.rmSync(tmp, { recursive: true, force: true })
   ok('斜坡: 系统字对话框有开关 (draft.rampSigma) 且写进这一层的 cfg',
      textDlg.includes('v-model.number="draft.rampSigma"') && textDlg.includes('rampSigma: Math.max(0, Math.min(2'))
   ok('斜坡: 字模分割对话框有开关 (f.rampSigma) 且写进这个字库的 font 配置',
-     fontDlg.includes('v-model.number="f.rampSigma"') && /font: \{[\s\S]{0,220}?rampSigma:/.test(fontDlg))
+     fontDlg.includes('v-model.number="f.rampSigma"') &&
+     /const font = \{[\s\S]{0,300}?rampSigma:/.test(fontDlg) &&
+     /updateAsset\(asset\.value\.id, \{ font \}\)/.test(fontDlg))
 
   /* 纯函数行为: 用一条"台阶边"字模验 */
   const gw = 16, gh = 16

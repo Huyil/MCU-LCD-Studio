@@ -206,9 +206,14 @@ frames_1021(x, y, id, color, bg); /* 2 帧图标，id 1/2 */
 | `ring_config.h` | 网页 | 圆心/半径/起止角/分段/颜色等设计参数 |
 | `ring_seg_spans.h` | 网页（可选） | 每段逐行的段体/缝跨度，换档增量重画的查表快路径 |
 | `ring_scan.h/.c` | 网页（可选） | 逐像素扫描表（启用扫描导出时） |
-| `bsp_ring.c/.h`、`ring_tables.h`、`ring_grad.h` | 示例工程 | 引擎与它的预烘表，**仍从 `examples/render-port` 拷贝**，导出器不覆盖 |
+| `ring_grad.h` | 网页（有填充渐变时） | 按网页「填充」渐变采样（分段时 N = 段数，未分段 70 格）；覆盖到固件 `code/spi/ring_grad.h` 后，`RING_ARC_GRAD=1` 生效。`ring_config.h` 里的 `FILL_DEF` 仍是 0% 平色兜底 |
+| `bsp_ring.c/.h`、`ring_tables.h` | 示例工程 | 引擎与它的预烘表，**仍从 `examples/render-port` 拷贝**，导出器不覆盖 |
 
-`ring_seg_spans.h` 只在 **圆环（`RING_SHAPE=0`）+ 分段（`RING_SEG_ON=1`）+ 分段相位 0** 时生成，并且和 `ring_config.h` 同一次导出、9 个几何指纹逐项一致。圆角矩形、无圆环、分段关闭、相位非 0、表内 x/y 超出 `uint8`、环完全在屏幕外时会跳过，导出面板给明确原因，不会写半套。**跳过时如果仍是“圆环 + 分段”，记得把 `bsp_ring.c` 的 `RING_FAST_SEG` 设为 0**，否则引擎默认会 `#include` 一个不存在的头文件。表大小 = 行数×5B + (N+1)×2B：示例 70 段、1042 行 = **5352 B**；常见配置在 4~7KB，段数/环厚更大时按公式增长，导出面板的「圆环查表」会直接显示。不需要它时也把 `RING_FAST_SEG` 设为 0，退回扇区重画。也仍可用 `examples/render-port/tools/gen_ring_spans.py` 生成同一张表（数据区逐字节一致）。
+> 分段 UI 里「**段数**」= 总段数（`RING_SEG_N`），「**亮段数**」= `round(当前 / 满档 × 段数)`（静态初值 `RING_SEG_LIT_DEF`）。两者不是同一个数：要 80 段只亮 35 段，就把段数设 80、进度满档设 80、当前设 35；满档 35/当前 35 时 35/35 × 80 = 亮 80 段（整圈亮满）。
+
+> **圆环渐变上板**：网页里给「填充」加渐变后，一键导出会多生成一份 `ring_grad.h`（按填充渐变采样；分段时格数 = 段数）。把它覆盖到固件 `code/spi/ring_grad.h`，确认 `RING_ARC_GRAD=1`，板端才会沿弧显示整条渐变；`ring_config.h` 的 `RING_ARC_FILL_DEF` 仍只是 0% 平色兜底。轨道（track）渐变目前仍只支持网页预览。
+
+`ring_seg_spans.h` 只在 **圆环（`RING_SHAPE=0`）+ 分段（`RING_SEG_ON=1`）+ 分段相位 0** 时生成，并且和 `ring_config.h` 同一次导出、9 个几何指纹逐项一致。圆角矩形、无圆环、分段关闭、相位非 0、表内 x/y 超出 `uint8`、环完全在屏幕外时会跳过，导出面板给明确原因，不会写半套。**跳过时如果仍是“圆环 + 分段”，记得把 `bsp_ring.c` 的 `RING_FAST_SEG` 设为 0**，否则引擎默认会 `#include` 一个不存在的头文件。表大小 = 行数×5B + (N+1)×2B：示例 70 段、1041 行 = **5347 B**；常见配置在 4~7KB，段数/环厚更大时按公式增长，导出面板的「圆环查表」会直接显示。表的列覆盖按**连续 Q8 角**跟固件 `ring_span_run()` 的边界射线对齐（不先量化到 0.5°），最后一段的高角端不会再漏列；末端 1~2px 的端面 AA 由固件快路径单独补画。不需要它时也把 `RING_FAST_SEG` 设为 0，退回扇区重画。也仍可用 `examples/render-port/tools/gen_ring_spans.py` 生成同一张表（数据区逐字节一致）。
 
 > 口径说明：网页生成器与示例 Python 生成器逐字节一致；示例 Python 走 `atan2`，而固件慢路径用整数近似 `ring_tab_atan2()`，理论上个别段边界可能差 1px（快路径只查表，不影响能否绘制）。首次上板建议对比 `RING_FAST_SEG=1/0` 的观感；若要严格同口径，需要两边同时改生成器并用新 golden 重测。
 

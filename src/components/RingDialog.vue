@@ -231,6 +231,9 @@ function toggleSegFollowSteps() {
   if (segFollowSteps.value) draft.ring.segCount = Math.max(2, Math.min(180, progSteps.value))
 }
 watch(progSteps, (v) => {
+  /* 满档改小时, 当前值跟着夹回满档 (用户只改「满档 30」就应该得到 30/30, 不留 35/30) */
+  if (Number(draft.ring.value) > v) draft.ring.value = v
+  if (Number(draft.ring.value) < 0) draft.ring.value = 0
   if (segFollowSteps.value) draft.ring.segCount = Math.max(2, Math.min(180, v))
 })
 watch(() => draft.id, () => { segFollowSteps.value = false })
@@ -785,7 +788,7 @@ const exportRows = computed(() => {
     ['RING_SEG_DEPTH', String(draft.ring.segMode === 'cut' ? 100 : Math.max(0, Math.min(100, Math.round(draft.ring.segDepth ?? 60)))) + ' %'],
   ]
   if (trackN || fillN) {
-    rows.push(['网页渐变', '轨道 ' + trackN + ' 点 · 填充 ' + fillN + ' 点（板端仍单色，导出取 0% 首点）'])
+    rows.push(['网页渐变', '轨道 ' + trackN + ' 点 · 填充 ' + fillN + ' 点（导出另出 ring_grad.h，覆盖 code/spi/ring_grad.h 后板端生效）'])
   }
   return rows
 })
@@ -1003,21 +1006,24 @@ function onMaskClick(e) {
                     <button class="mini" @click="applySegPreset">参考图 90 段</button>
                   </div>
                   <div class="field-row">
-                    <label>段数</label>
+                    <label title="实际画出的总段数（网页预览 / 固件都只用这一个 N，导出 RING_SEG_N）；亮多少段由下面「亮段进度」的当前/满档决定">段数</label>
                     <input type="number" min="2" max="180" step="1" v-model.number="draft.ring.segCount"
                            :disabled="!draft.ring.segOn || segFollowSteps" style="width: 62px" />
                     <button class="mini" :class="{ on: segFollowSteps }" :disabled="!draft.ring.segOn"
                             @click="toggleSegFollowSteps"
-                            title="段数 = 进度满档 steps；预览位置请改进度当前值，不要改段数当位置">
+                            title="把总段数设成「亮段进度 → 满档」的档位数（让每一档正好对应一段）。亮段位置仍由当前值决定">
                       {{ segFollowSteps ? '已跟随满档 ' + progSteps : '跟随进度满档' }}
                     </button>
-                    <span class="dim">满档 {{ progSteps }} / 当前 {{ progValue }} · {{ range.full ? ((Number(draft.ring.segCount) || 90) + ' 段 · ' + (Number(draft.ring.segCount) || 90) + ' 条缝') : (((Number(draft.ring.segCount) || 90) - 1) + ' 条内部缝') }} · 节距 {{ segPitch.toFixed(3) }}° · 每段 {{ segBody.toFixed(3) }}°</span>
+                    <span class="dim">{{ segExport.n }} 段 · 亮 {{ segExport.lit }} / {{ segExport.n }} 段 · {{ range.full ? (segExport.n + ' 条缝') : (segExport.n - 1 + ' 条内部缝') }} · 节距 {{ segPitch.toFixed(3) }}° · 每段 {{ segBody.toFixed(3) }}°</span>
                   </div>
                   <div class="field-row">
-                    <label title="与「进度 → 当前值」是同一个 RING_ARC_VALUE_DEF，不是第二个分割状态">预览位置</label>
+                    <label title="实际点亮多少段：亮段数 = round(当前 / 满档 × 段数)。满档/当前可直接手输，例如 40/40、30/30">亮段进度</label>
+                    <input type="number" min="2" max="360" step="1" v-model.number="draft.ring.steps" style="width: 56px" />
+                    <span class="dim">/</span>
+                    <input type="number" min="0" :max="progSteps" step="1" v-model.number="draft.ring.value" style="width: 56px" />
                     <input type="range" min="0" :max="progSteps" step="1" v-model.number="draft.ring.value" class="wide" />
-                    <span class="mono" style="min-width: 54px; text-align: right">{{ progValue }} / {{ progSteps }}</span>
-                    <span class="dim">同进度当前值；只改位置，段数用「跟随进度满档」</span>
+                    <span class="mono" style="min-width: 54px; text-align: right">{{ progSteps }} / {{ progValue }}</span>
+                    <span class="dim">满档 / 当前 · 亮 {{ segExport.lit }} / {{ segExport.n }} 段</span>
                   </div>
                   <div class="field-row">
                     <label title="档位分割线在槽里的位置: 0 = 段体末尾, 5 = 槽中点 (与 MCU 一致), 10 = 下一段开头">分割点</label>
@@ -1083,7 +1089,7 @@ function onMaskClick(e) {
                     缝宽百分比只用于网页预览；导出会换算成固定值（gap / body / pitch，0.001°），MCU 不再按百分比二次计算。
                     0% = 关闭，100% = 只有缝（全暗）；开口弧 70 段 = 69 条内部缝，首尾不留缝，每段 body 等长。
                     分割只有「暗槽」一种形态：槽深 100% 就是压到黑，等于原来的「切断」，所以不再单列模式选项。
-                    端帽盘保持实心，平口请把「圆端帽」关掉。
+                    圆端帽也会被沟槽切（沟槽画在端帽之后，与 MCU 一致）；不想要切口就把「圆端帽」关掉。
                     预览切面位置用「进度 → 当前值」，段数用「跟随进度满档」；不要把段数改成 50/56 当位置，否则会出现第二个分割位置。
                   </div>
                 </div>
@@ -1135,7 +1141,7 @@ function onMaskClick(e) {
                     <input type="number" min="0" :max="draft.ring.steps" v-model.number="draft.ring.value" style="width: 60px" />
                     <input type="range" min="0" :max="draft.ring.steps" step="1" v-model.number="draft.ring.value" class="wide" />
                   </div>
-                  <div class="dim note2">进度 = value / steps × 范围跨度；倒计时效果运行时会覆盖这个静态值。</div>
+                  <div class="dim note2">进度 = value / steps × 范围跨度；倒计时效果运行时会覆盖这个静态值。开启分割时，亮段数 = <code>round(value / steps × 总段数)</code>。这里与「分割 → 亮段进度」是同一组 <code>RING_ARC_STEPS/VALUE</code>，改哪边都一样。</div>
                 </div>
 
                 <div class="card">
@@ -1313,6 +1319,7 @@ function onMaskClick(e) {
                       <button type="button" class="mini" :disabled="!canRemoveStop" @click="removeGradStop">删点</button>
                     </div>
                     <div class="dim note2">点色条空白处加点、拖动圆点改位置（不会越过相邻点）；色板 / HEX / 取色器作用于选中点。渐变沿弧长铺开，整圈首尾颜色不同时会在起点留一道接缝。</div>
+                    <div class="dim note2">一键导出会按「填充」渐变额外生成 <code>ring_grad.h</code>（分段时格数 = 段数，未分段 70 格）。把它覆盖到固件 <code>code/spi/ring_grad.h</code> 后，<code>RING_ARC_GRAD=1</code> 的板端才会用这组颜色；只导出 ring_config.h 时仍只有 0% 平色。</div>
                   </div>
 
                   <div class="field-row">
@@ -1361,7 +1368,7 @@ function onMaskClick(e) {
                       <span class="mono dim">{{ row[0] }}</span><span class="mono">{{ row[1] }}</span>
                     </template>
                   </div>
-                  <div class="dim note2">网页预览已能画起止角范围、拖尾与多停靠点渐变；导出的 RING_ARC_END_DEF / SPAN / TAIL_MS 目前是设计记录，颜色渐变也只取 0% 首点 —— 固件圆形路径仍按整圈、单色绘制（app_ring_ui.c 倒计时固定 RING_SWEEP_FULL），接入范围弧/渐变后才能直接消费这些宏。</div>
+                  <div class="dim note2">网页预览已能画起止角范围、拖尾与多停靠点渐变；导出的 RING_ARC_END_DEF / SPAN / TAIL_MS 目前是设计记录。颜色渐变会另出 <code>ring_grad.h</code>（覆盖固件 <code>code/spi/ring_grad.h</code> 后随 <code>RING_ARC_GRAD=1</code> 生效），ring_config.h 里的 FILL_DEF 仍是 0% 平色 —— 固件圆形路径仍按整圈绘制（app_ring_ui.c 倒计时固定 RING_SWEEP_FULL）。</div>
                 </div>
               </template>
             </div>

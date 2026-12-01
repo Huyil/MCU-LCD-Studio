@@ -13,9 +13,12 @@
  *   不用再跑 tools/gen_ring_spans.py。
  *
  * 与 Python 逐字节一致的关键:
- *   Python 的 round() 是**银行家舍入**(round-half-to-even), JS 的 Math.round()
- *   是四舍五入。角度量化 (atan2 → 0.5° 单位) 必须用 roundHalfEven(), 否则
- *   恰好落在 .5 上的像素会差 1 个角度单位, 表就整体错位。
+ *   参考生成器 (tools/gen_ring_spans.py) 与本文件同步改为**连续 Q8 角**判定
+ *   弧/段/段体 —— 不能先把像素角量化到 0.5°: 那会把弧末端 0.25° 内的像素推到
+ *   range 上丢掉 (最后一段没有下一段认领这一列), 表比 ring_paint_band 少几列
+ *   → 快路径擦/画碰不到, 末端残留/缺像素 (2026-11 现场)。
+ *   0.5° 量化只留给固件 AA 颜色; roundHalfEven() 仍用于 ringAtanTab/ringRecip
+ *   (那两张表必须与 ring_tables.h 逐项一致)。
  *
  * 适用范围 (与 bsp_ring.c 的 #if 完全一致):
  *   RING_SHAPE == 0 (圆环) && RING_SEG_ON == 1;
@@ -147,6 +150,10 @@ function renderTable(p, banner) {
   /* seg -> y -> [[x, isBody], ...] */
   const rows = Array.from({ length: n }, () => new Map())
   const RIN2 = rIn * rIn, ROUT2 = rOut * rOut
+  /* 段几何以固件实际使用的 **Q8 整数边界** 为准 (P_Q8 / BODY_Q8):
+   *   bsp_ring.c 的 ring_span_run() 用 a0 = arcStart*128 + seg*P_Q8
+   *   取边界射线; 表若按 1e-4° 的浮点 P 分配段号, 到高段位会累计 ~0.1° 偏移。
+   *   像素角用**连续 Q8** (不先量化到 0.5°), 与射线判定一致。 */
   /* 只扫环的外接框: 与全屏扫描结果等价 (框外 r2 必然越界), 大屏也快 */
   const x0 = Math.max(0, cx - rOut), x1 = Math.min(W - 1, cx + rOut)
   const y0 = Math.max(0, cy - rOut), y1 = Math.min(H - 1, cy + rOut)
@@ -156,17 +163,25 @@ function renderTable(p, banner) {
       const dx = x - cx
       const r2 = dx * dx + dy * dy
       if (r2 < RIN2 || r2 > ROUT2) continue
-      /* 与 Python 完全相同: round-half-even, 再折到 0..719 (0.5°) */
-      const a = mod(roundHalfEven(Math.atan2(dy, dx) * RAD2DEG * 2), ANG)
-      if (!Number.isFinite(a)) continue
-      const rel = mod(a - start, ANG)
-      if (rel * 128 >= range * 128) continue
-      const seg = Math.floor((rel * 128) / P_Q8)
-      if (seg >= n) continue
+      /* ！必须用**连续角**判弧/段/段体, 不能先量化到 0.5°:
+       *   量化会把弧末端 0.25° 内的像素推到 rel=range 而丢掉 (最后一段没有
+       *   下一段认领这一列), 表就比 ring_paint_band 的逐像素判定少 8 列;
+       *   快路径按表擦/画碰不到它们 → 降档残带、升档末端锯齿 (2026-11 现场)。
+       *   0.5° 只留给固件的 AA 颜色 (ring_seg_aa_color), 表的列覆盖必须与
+       *   ring_arc_w / ring_seg_aa_color 的射线几何一致。 */
+      const aU = Math.atan2(dy, dx) * RAD2DEG * 2          /* 0.5° 单位, 连续 */
+      if (!Number.isFinite(aU)) continue
+      /* 相对角的 Q8 (整圈 = 720×128 = 92160), 与 a0 = arcStart*128 + seg*P_Q8 同一刻度 */
+      const relQ8 = mod(aU - start, ANG) * 128
+      if (relQ8 > range * 128 + 1e-6) continue             /* 含端点: 末端半覆盖像素也要进表 */
+      let seg = Math.floor(relQ8 / P_Q8)
+      if (seg >= n) seg = n - 1                            /* 浮点尾差: 归到最后一段 */
+      if (seg < 0) seg = 0
+      const u = relQ8 - seg * P_Q8
       const row = rows[seg]
       let arr = row.get(y)
       if (!arr) row.set(y, (arr = []))
-      arr.push([x, (rel * 128 - seg * P_Q8) < BODY_Q8])
+      arr.push([x, u < BODY_Q8 + 1e-6])                    /* 边界像素算段体, 颜色由固件 AA 决定 */
     }
   }
 

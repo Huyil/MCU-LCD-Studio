@@ -204,6 +204,41 @@ ok(`${cases} 种组合 (圆/圆角矩形 × 顺逆时针 × 8 个起始角 × 5 
   M3.dropRingAnim('arc')
 }
 
+/* 圆帽 + 沟槽 (新组合): 沟槽是"画在圆帽之后"的遮罩, 帽盘必须被切。
+ * 判据: 帽盘在**进度前沿之外**的那半边 (纯帽区) 的颜色要随 segDepth 变暗;
+ * 老代码用 segCap 跳过遮罩, 那半边恒为纯填充色, segDepth 改了也不变。
+ * 同时确认 segOn=0 时 (只开圆帽的老工程) 改深度完全不动画面。 */
+{
+  const M4 = await server.ssrLoadModule('/src/ringrender.js')
+  const ringCap = { ...baseCircle, rIn: 100, rOut: 117, startDeg: 125, arcEndDeg: 55,
+                    segOn: true, segCount: 70, segGapPct: 40, segDepth: 60, segAA: 2,
+                    value: 26, caps: true, syncMcU: true, glintOn: false }
+  const rMid = (100 + 117) / 2, capR = (117 - 100) / 2
+  for (const syncMcU of [true, false]) {
+    /* 两种路径的进度口径不同: 同步 = value×range/steps (与 MCU Ring_SegSweep 一致),
+     * 理想 = value/steps×整圈。帽盘圆心取各自进度末端, 只看前沿外侧的纯帽区。 */
+    const sweepDeg = syncMcU ? (26 / 40) * 290 : (26 / 40) * 360
+    const endA = ((125 + sweepDeg) * Math.PI) / 180
+    const ex = 119 + rMid * Math.cos(endA), ey = 119 + rMid * Math.sin(endA)
+    const a = render({ ...ringCap, syncMcU, segDepth: 0 }, 240, 240).data
+    const b = render({ ...ringCap, syncMcU, segDepth: 60 }, 240, 240).data
+    let changed = 0, outside = 0
+    for (let y = 0; y < 240; y++) for (let x = 0; x < 240; x++) {
+      if (Math.hypot(x - ex, y - ey) > capR - 1) continue
+      const relDeg = (((Math.atan2(y - 119, x - 119) * 180 / Math.PI - 125) % 360) + 360) % 360
+      if (relDeg <= sweepDeg + 1) continue        /* 只看进度前沿外侧的纯帽区 */
+      outside++
+      const i = (y * 240 + x) * 4
+      if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) changed++
+    }
+    ok(`端帽+沟槽 (${syncMcU ? '与 MCU 同步' : '理想'}): 帽盘外侧被沟槽切开 (随 segDepth 变暗)`,
+      outside > 20 && changed > 5, `${changed}/${outside} 像素随深度变化`)
+  }
+  const only = (segOn, d) => render({ ...ringCap, segOn, segDepth: d }, 240, 240).data
+  ok('端帽+沟槽: 只开圆帽 (segOn=0) 的老工程不受影响 (深度改了画面逐字节不变)',
+    JSON.stringify([...only(false, 0)]) === JSON.stringify([...only(false, 60)]))
+}
+
 await server.close()
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)

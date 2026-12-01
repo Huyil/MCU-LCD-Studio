@@ -7,6 +7,7 @@ import {
   state, screen, instanceProc, frameLayers, addInstance, addAssetFile, addTextInstance,
   updateInstance, removeInstance, duplicateInstance, zorder, paintRect,
   hitInstance, inPaintBox, undo, redo, visibleInstances,
+  isPreviewHidden,
 } from '../store.js'
 
 const wrapEl = ref(null)
@@ -74,6 +75,12 @@ onBeforeUnmount(() => { ro?.disconnect(); window.removeEventListener('resize', o
 const tick = ref(0)
 const ovVisible = ref(true)
 const offscreenInsts = computed(() => visibleInstances.value.filter(i => overlapRatio(i) < 0.25))
+/* 选中了预览里被眼睛关掉的层: 画一个虚线框标出位置 (不参与点击, 免得挡住下面真正的层)。
+ * 眼睛只影响预览, 关掉后画布/点击命中都不再包含它。 */
+const ghostInsts = computed(() => {
+  const s = state.instances.find(i => i.id === state.ui.selectedId)
+  return s && isPreviewHidden(s.id) ? [s] : []
+})
 
 // 缩放/屏幕尺寸变化: 先隐藏覆盖层, 布局稳定后重算位置再显示 (防止位置错乱)
 // 拖拽中直接跳过: 隐藏覆盖层会让浏览器 pointercancel 掉正在进行的拖拽
@@ -467,6 +474,14 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
           :title="(inst.locked ? '🔒 已锁定 — 双击打开属性' : `${inst.kind === 'text' ? '文字 [' + inst.text + ']' : inst.name} (${Math.round(inst.x)},${Math.round(inst.y)}) ${Math.round(inst.w)}×${Math.round(inst.h)} ${inst.fmt}`) + (inst.sizeOnly ? ' 〔仅尺寸: 帧表只留坐标/尺寸 (.px = 0), 像素不进 flash〕' : '') + (inst.assetOnly ? ' 〔仅素材: 坐标/尺寸照常导出, 页面任务不画, 固件自取〕' : '')"
         ></div>
 
+        <!-- 选中了「眼睛关掉」的层: 只画虚线框 (点不到, 不挡下面真正的层) —— 知道它在哪, 想拖就先把眼睛打开 -->
+        <div
+          v-for="inst in ghostInsts" :key="'ghost' + inst.id"
+          class="inst ghost"
+          :style="ovStyle(inst)"
+          :title="inst.name + ' — 预览里被眼睛关掉了 (只影响网页预览, 导出照旧)'"
+        ></div>
+
         <!-- 屏外实例胶囊 (显示区域外, 可选中/直接拖回; 锁定实例不显示胶囊) -->
         <template v-for="inst in offscreenInsts" :key="'os' + inst.id">
           <div
@@ -564,6 +579,14 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
 }
 .inst.locked {
   pointer-events: none;    /* 锁定: 不可拖拽/选中; 不再画红框 (锁定状态看右栏图层列表) */
+}
+/* 预览里被眼睛关掉的选中层: 虚线框只是"位置提示", 不接收鼠标事件 */
+.ovlayer .inst.ghost {
+  pointer-events: none;
+  border-style: dashed;
+  border-color: var(--accent);
+  opacity: .55;
+  box-shadow: none;
 }
 .osbadge {
   position: absolute; transform: translate(-50%, -50%);

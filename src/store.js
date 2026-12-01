@@ -15,6 +15,7 @@ import { roundGeom, forEachOutsidePixel, OUT_ALPHA_MIN, OUT_DARK_MAX } from './r
 import { nearestColorName, rgb565To888, rgb888To565 } from './colors.js'
 import { buildRingScan } from './ringscan.js'
 import { buildRingSegSpans, ringSpansInfo } from './ringspans.js'
+import { buildRingGradHeader } from './ringgrad.js'
 import { buildColorHeader, collectUsedColors } from './colordef.js'
 import { projectMeta, archiveBaseName, archiveFileName } from './archive.js'
 
@@ -75,6 +76,9 @@ export const state = reactive({
   recentColors: [],         // 最近使用的调制色 (565, 会话级)
   _ringTick: 0,             // 圆环动画帧计数 (仅触发重绘, 不持久化)
   hiddenCircleWarns: {},    // { [instId]: true } 圆屏警告被用户隐藏的实例
+  /* { [instId]: true } 网页预览里"眼睛"关掉的图层: 只有画布/导出图片不画它,
+   * 导出 C 代码 / 工程 JSON / 存档完全不受影响 (纯编辑辅助, 不进撤回栈/持久化) */
+  hiddenLayers: {},
   customFonts: [],          // 已加载的本地字体文件 [{id, name}]
 })
 
@@ -946,6 +950,78 @@ export function addBitmapAsset(name, src, w, h) {
   imageCache.delete(a.id)
   return a
 }
+/**
+ * 图层 → 剪贴板 payload (纯数据: 不含 PNG; dataURL 由调用方补)。
+ *
+ * ！文字层必须保留"可编辑"语义, 不能只丢一张 PNG:
+ *   · 系统字 → kind:'text' + family/size/weight/…;
+ *   · **字库文字** (kind:'text', assetId 指向字库素材) → kind:'text' + source:'asset' + assetId + text。
+ *   以前只判断 sysfont, 字库文字落进 image 分支 (只有 PNG) → 粘到多帧画板就变成
+ *   一张叫 paste_xxx 的图片, 双击打不开「编辑文字」。
+ */
+export function instanceCopyPayload(inst) {
+  if (!inst) return null
+  const color = (inst.color == null ? 0xFFFF : inst.color) & 0xFFFF
+  const p = { __lcdLayer: 1, name: inst.name || '对象', kind: 'image', color }
+  if (inst.sysfont) {
+    p.kind = 'text'
+    p.source = 'system'
+    p.text = String(inst.sysfont.text || '')
+    p.family = inst.sysfont.family || DEFAULT_FONT
+    p.size = Math.max(4, Math.round(+inst.sysfont.size || 24))
+    p.bold = !!inst.sysfont.bold
+    /* 参数复制: 字体/字号/字距/行距/上下/斜坡/光晕/颜色; 粘贴到已有文字层时只覆盖这些, 不动文字内容 */
+    p.params = {
+      kind: 'text', source: 'system',
+      family: p.family, size: p.size, weight: Math.max(100, Math.min(900, Math.round(+inst.sysfont.weight || (p.bold ? 700 : 400)))),
+      bold: p.bold, spacing: Math.round(+inst.sysfont.spacing || 0),
+      offsetY: Math.round(+inst.sysfont.offsetY || 0), lineGap: Math.round(+inst.sysfont.lineGap || 0),
+      rampSigma: Math.max(0, Math.min(2, +inst.sysfont.rampSigma || 0)),
+      glowThresh: Math.round(Math.max(0, Math.min(255, +inst.sysfont.glowThresh || 40))),
+      glowSigma: Math.max(0, Math.min(12, +inst.sysfont.glowSigma || 0)),
+      glowGain: Math.max(0, Math.min(4, +inst.sysfont.glowGain || 1)),
+      glowFit: !!inst.sysfont.glowFit,
+      color,
+    }
+  } else if (inst.kind === 'text') {
+    /* 字库文字 (素材字库, 含"多帧+字符集"): 保留 assetId 与字符串, 粘贴后仍是可编辑文字层 */
+    p.kind = 'text'
+    p.source = 'asset'
+    p.assetId = inst.assetId || null
+    p.text = String(inst.text || '')
+    p.spacing = Math.round(+inst.spacing || 0)
+    p.fullSet = !!inst.fullSet
+    p.idFn = inst.idFn !== false
+    p.params = {
+      kind: 'text', source: 'asset', assetId: p.assetId, text: p.text,
+      spacing: p.spacing, fullSet: p.fullSet, idFn: p.idFn, color,
+    }
+  } else if (inst.kind === 'image' || inst.kind === 'ring') {
+    /* 图片/圆环: 带上素材引用, 同一工程里粘贴可直接复用素材 (不再多出一张 paste_xxx) */
+    p.assetId = inst.assetId || null
+    p.frame = inst.frame == null ? null : inst.frame
+    p.params = { kind: 'image', fmt: inst.fmt || 'RGB565', color, mirror: !!inst.mirror }
+  }
+  return p
+}
+
+/** 把 payload 写进系统剪贴板 (text/plain JSON, 有 PNG 时再带 image/png) + localStorage 兜底。
+ *  多帧画板复制图层、主预览 Ctrl+C 都走这一处, 保证两条路粘贴出来是同一个东西。 */
+export async function writeClipboardPayload(p) {
+  if (!p?.__lcdLayer) return false
+  saveClipboard(p)
+  try {
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined' && p.dataURL) {
+      const blob = await (await fetch(p.dataURL)).blob()
+      const text = new Blob([JSON.stringify(p)], { type: 'text/plain' })
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob, 'text/plain': text })])
+    } else if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(JSON.stringify(p))
+    }
+  } catch (e) { /* 权限/浏览器不支持 → localStorage 兜底 */ }
+  return true
+}
+
 /** 主预览选中的对象 → 系统剪贴板 + localStorage; 返回是否成功 */
 export async function copySelectedToClipboard() {
   const inst = state.instances.find(i => i.id === state.ui.selectedId)
@@ -962,44 +1038,10 @@ export async function copySelectedToClipboard() {
     }
   } catch (e) { cv = null }
   if (!cv) return false
-  const dataURL = cv.toDataURL('image/png')
-  const p = {
-    __lcdLayer: 1, name: inst.name || '对象', kind: 'image',
-    dataURL, w: cv.width, h: cv.height,
-  }
-  if (inst.sysfont) {
-    p.kind = 'text'
-    p.text = String(inst.sysfont.text || '')
-    p.family = inst.sysfont.family || DEFAULT_FONT
-    p.size = Math.max(4, Math.round(+inst.sysfont.size || 24))
-    p.bold = !!inst.sysfont.bold
-    p.color = (inst.color == null ? 0xFFFF : inst.color) & 0xFFFF
-    /* 参数复制: 字体/字号/字距/行距/上下/斜坡/光晕/颜色; 粘贴到已有文字层时只覆盖这些, 不动文字内容 */
-    p.params = {
-      kind: 'text',
-      family: p.family, size: p.size, weight: Math.max(100, Math.min(900, Math.round(+inst.sysfont.weight || (p.bold ? 700 : 400)))),
-      bold: p.bold, spacing: Math.round(+inst.sysfont.spacing || 0),
-      offsetY: Math.round(+inst.sysfont.offsetY || 0), lineGap: Math.round(+inst.sysfont.lineGap || 0),
-      rampSigma: Math.max(0, Math.min(2, +inst.sysfont.rampSigma || 0)),
-      glowThresh: Math.round(Math.max(0, Math.min(255, +inst.sysfont.glowThresh || 40))),
-      glowSigma: Math.max(0, Math.min(12, +inst.sysfont.glowSigma || 0)),
-      glowGain: Math.max(0, Math.min(4, +inst.sysfont.glowGain || 1)),
-      glowFit: !!inst.sysfont.glowFit,
-      color: p.color,
-    }
-  } else if (inst.kind === 'image' || inst.kind === 'ring') {
-    p.params = { kind: 'image', fmt: inst.fmt || 'RGB565', color: (inst.color == null ? 0xFFFF : inst.color) & 0xFFFF, mirror: !!inst.mirror }
-  }
-  saveClipboard(p)
-  try {
-    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-      const blob = await (await fetch(dataURL)).blob()
-      const text = new Blob([JSON.stringify(p)], { type: 'text/plain' })
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob, 'text/plain': text })])
-    } else if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(JSON.stringify(p))
-    }
-  } catch (e) { /* 权限/浏览器不支持 → localStorage 兜底 */ }
+  const p = instanceCopyPayload(inst)
+  p.dataURL = cv.toDataURL('image/png')
+  p.w = cv.width; p.h = cv.height
+  await writeClipboardPayload(p)
   return true
 }
 /** 读剪贴板 (先系统, 后 localStorage); 返回 payload | null */
@@ -1074,6 +1116,17 @@ export function installBuiltinAssets() {
        * 已经正确 (w = glyphW*frames) 或用户改成 custom 字库的, 原样保留。 */
       const brokenFrames = meta.frames > 1 && cur.w === meta.glyphW && cur.h === meta.h &&
         cur.font?.charset === 'frames' && (+cur.font?.frames || 1) === 1
+      /* 尺寸对、但缺字符集 (font.text 是后加的字段): 内置 ASCII 8x14 = 95 帧 + 95 个字符。
+       * 只补"没被用户动过"的 (没有 frameGroupDoc、字号/帧数没变), 用户拆过的字库原样保留。 */
+      const metaText = typeof meta.font?.text === 'string' ? meta.font.text : ''
+      const missingText = !!metaText && !cur.frameGroupDoc && cur.font?.charset === 'frames' &&
+        !cur.font?.text && (+cur.font?.frames || 0) === (+meta.font?.frames || 0)
+      if (!brokenFrames && missingText) {
+        cur.font = { ...cur.font, text: metaText }
+        dropCaches(id)
+        n++
+        continue
+      }
       if (!brokenFrames) continue
       const src = cur.src || fwStripDataURL(b.id)
       if (!src) continue
@@ -1187,7 +1240,7 @@ export function exportLayer(opt = {}) {
      * 可在「＋文字」弹窗里关掉 (字模表要占 flash) */
     if (inst.kind === 'text' && inst.idFn !== false && pixelExported(it)) {
       const a = state.assets.find(x => x.id === inst.assetId)
-      if (a?.font && a.font.charset !== 'frames') {
+      if (isStringFontAsset(a)) {
         const glyphs = fontGlyphValues(a, 'GRAY')
         if (glyphs?.length) {
           it.fnName = sanitizeName(inst.name) || it.key
@@ -1394,11 +1447,18 @@ export function exportLayer(opt = {}) {
     ringSpans = { ok: false, code: 'error', bytes: 0, rows: 0, segs: 0, maxN: 0,
       reason: '生成器异常: ' + (e && e.message ? e.message : e) }
   }
+  /* 网页「填充」渐变 → 固件 ring_grad.h。有渐变才出; 没有渐变保持原平色表不动。 */
+  let ringGrad = ''
+  try {
+    const ringInst = state.instances.find(i => i.kind === 'ring')
+    if (ringInst) ringGrad = buildRingGradHeader(ringInst.ring)
+  } catch { ringGrad = '' }
   let files = [
     { name: 'ui_color.h', text: buildColorHeader(collectUsedColors(plan, plan.screen)) },
     ...(ringScan ? [{ name: 'ring_scan.h', text: ringScan.header }, { name: 'ring_scan.c', text: ringScan.source }] : []),
     { name: 'ring_config.h', text: ringConfig },
     ...(ringSpansHeader ? [{ name: 'ring_seg_spans.h', text: ringSpansHeader }] : []),
+    ...(ringGrad ? [{ name: 'ring_grad.h', text: ringGrad }] : []),
     ...(taskC ? [{ name: 'ui_task.c', text: taskC }, { name: 'ui_task.h', text: taskHeaderFor(plan) }] : []),
     { name: 'ui_assets_int.c', text: assetsC(intPx, 'int') },
     { name: 'ui_assets_ext.c', text: assetsC(extPx, 'ext') },
@@ -1424,6 +1484,10 @@ export function exportLayer(opt = {}) {
 
   return {
     files, plan,
+    /* 运行时数据包导出 (lcd_export/pack-ui.mjs / 网页「导出运行时包」) 要拿压缩后的
+     * 素材表与压缩流: 直接给出同一份 plan/enc, 免得第二个导出器再算一遍、算出两套。
+     * 纯新增字段, 不影响任何现有调用。 */
+    lzss: lzssPlan ? { plan: lzssPlan, enc: lzssEnc } : null,
     stat: {
       int: intPx.length, ext: extPx.length, dyn, layers: plan.items.length, skipped: plan.skipped.length,
       tasks: taskC ? plan.items.filter(i => i.bind).length : 0,
@@ -1709,8 +1773,35 @@ export function isInstanceVisible(inst) {
   return (inst.groupIndex | 0) === (g.current | 0)
 }
 
-/** 主画布/选择框/命中测试共用的可见图层表 (隐藏的组变体不能挡住点击) */
-export const visibleInstances = computed(() => state.instances.filter(isInstanceVisible))
+/** 主画布/选择框/命中测试共用的可见图层表 (隐藏的组变体 / 预览里眼睛关掉的层不能挡住点击) */
+export const visibleInstances = computed(() => state.instances.filter(isPreviewShown))
+
+/* ---------- 图层「眼睛」: 仅网页预览 (2026-11 现场) ----------
+ * 多层叠在同一页时, 想看清某一层被谁盖住 / 这一页到底有哪几层 —— 给每层一个眼睛开关。
+ * 只影响两处: 主画布预览 (frameLayers) 与「导出图片」PNG (它本来就是"预览帧")。
+ * 固件导出 (buildExport / collectLayerPlan) 一律不看这里: 关掉的眼睛绝不能少画一页。 */
+/** 这一层是否被"眼睛"关掉了 (网页预览隐藏) */
+export function isPreviewHidden(id) {
+  return !!state.hiddenLayers?.[id]
+}
+/** 预览里该不该画这一层 = 多帧组当前帧 && 没被眼睛关掉 */
+export function isPreviewShown(inst) {
+  return isInstanceVisible(inst) && !isPreviewHidden(inst?.id)
+}
+/** 眼睛开关: 只切预览显隐, 不动图层数据 (页归属/坐标/素材/导出全不变) */
+export function togglePreviewHidden(id) {
+  if (!id) return
+  if (!state.hiddenLayers) state.hiddenLayers = {}
+  if (state.hiddenLayers[id]) delete state.hiddenLayers[id]
+  else state.hiddenLayers[id] = true
+}
+/** 全部显示: 清掉所有预览隐藏 (面板顶部「全部显示」) */
+export function showAllPreviewHidden() {
+  state.hiddenLayers = {}
+}
+/** 面板用: 现在有几层在预览里被关掉 */
+export const previewHiddenCount = computed(() =>
+  state.instances.reduce((n, it) => n + (state.hiddenLayers?.[it.id] ? 1 : 0), 0))
 
 function recalcFrameGroupBox(g) {
   const list = frameGroupLayers(g)
@@ -2374,9 +2465,24 @@ export function fontCharset(f) {
     for (let c = start; c <= 0x7E; c++) s += String.fromCharCode(c)
     return s
   }
-  if (f.charset === 'frames') return ''   // 帧模式: 不映射字符, 按索引
+  if (f.charset === 'frames') {
+    /* 多帧素材**也可以带字符集** (font.text, 与帧一一对应):
+     * 不填 = 纯多帧图案 (按索引取帧); 填了 = 保留多帧格式, 同时能按字符拼字符串。
+     * 固件 ASCII 8x14 就是 95 帧 + font.text = 0x20..0x7E。 */
+    return typeof f.text === 'string' ? f.text : ''
+  }
   return f.custom || ''
 }
+
+/** 这个素材能不能按"字符"用 (＋文字/数字字库): 普通字库, 或带字符集的多帧素材。
+ *  frames 且没有 font.text = 纯多帧图案, 只能按帧显示。 */
+export function isStringFontAsset(asset) {
+  const f = asset?.font
+  if (!f) return false
+  if (f.charset !== 'frames') return true
+  return typeof f.text === 'string' && f.text.length > 0
+}
+
 
 export function fontMeta(asset) {
   const cells = fontCells(asset)
@@ -2395,7 +2501,7 @@ export function fontCells(asset) {
   if (!img.complete || !img.naturalWidth) return null
   const f = asset.font
   const gw = Math.max(1, Math.round(f.glyphW)), gh = Math.max(1, Math.round(f.glyphH))
-  const key = JSON.stringify([asset.id, asset.src.length, gw, gh, f.charset, f.custom, f.start])
+  const key = JSON.stringify([asset.id, asset.src.length, gw, gh, f.charset, f.custom, f.start, f.text])
   const hit = fontCellCache.get(asset.id)
   if (hit && hit.key === key) return hit.cells
   const chars = fontCharset(f)
@@ -2438,7 +2544,7 @@ const fontPreviewCache = new Map()
 export function fontPreviewSrc(asset, size = 44) {
   if (!asset?.font) return null
   const f = asset.font
-  const key = JSON.stringify([asset.id, asset.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, f.dir, size])
+  const key = JSON.stringify([asset.id, asset.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, f.text, f.dir, size])
   const hit = fontPreviewCache.get(key)
   if (hit !== undefined) return hit
   const cells = fontCells(asset)
@@ -2737,9 +2843,9 @@ export function numFontFor(inst, key = '') {
     if (f) return f
   }
   const a = state.assets.find(x => x.id === inst?.assetId)
-  if (a?.font && a.font.charset !== 'frames') {
+  if (isStringFontAsset(a)) {
     const f = a.font
-    const sig = [a.id, a.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, key,
+    const sig = [a.id, a.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, f.text, key,
                  (+f.rampSigma || 0)].join('|')
     const hit = numFontCache.get(sig)
     if (hit) return hit
@@ -2760,7 +2866,7 @@ export function fontGlyphValues(asset, fmt) {
   const f = asset.font
   const dith = f.dither565 !== false          /* 默认开: GRAY 上 RGB565 预抖动 (资产可关) */
   const ramp = Math.max(0, Math.min(2, +f.rampSigma || 0))   /* 边缘斜坡 σ(px): 跟着这个字库素材走 */
-  const key = JSON.stringify([asset.id, asset.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, fmt, dith, ramp])
+  const key = JSON.stringify([asset.id, asset.src.length, f.glyphW, f.glyphH, f.charset, f.custom, f.start, f.text, fmt, dith, ramp])
   const hit = fontValueCache.get(asset.id)
   if (hit && hit.key === key) return hit.glyphs
   const glyphs = []
@@ -3034,6 +3140,7 @@ export function removeInstance(id) {
   }
   if (state.ui.selectedId === id) state.ui.selectedId = null
   if (state.ui.dialogInstanceId === id) state.ui.dialogInstanceId = null
+  if (state.hiddenLayers) delete state.hiddenLayers[id]   // 预览隐藏标记跟着图层走, 别留给同 id 复用
 }
 
 export function duplicateInstance(id) {
@@ -3153,7 +3260,8 @@ export function instanceProc(inst) {
     const cells = fontCells(asset)
     if (!cells || !cells.length) return null
     const key = JSON.stringify(['text', asset.id, asset.src.length, inst.text, inst.spacing,
-      inst.fmt, inst.color, asset.font.glyphW, asset.font.glyphH, asset.font.charset, asset.font.custom])
+      inst.fmt, inst.color, asset.font.glyphW, asset.font.glyphH, asset.font.charset, asset.font.custom,
+      asset.font.text])
     const hit = procCache.get(inst.id)
     if (hit && hit.key === key) return hit.proc
     const gw = asset.font.glyphW, gh = asset.font.glyphH
@@ -3241,10 +3349,11 @@ export function instanceProc(inst) {
  */
 export function frameLayers() {
   /* 组内只画当前帧: 多帧变体都在同一位置, 全画的话后一帧会整块盖掉前一帧。
+   * 眼睛关掉的层也不画 (只影响预览/导出图片, 固件导出不走这里)。
    * 导出不走这里 (collectLayerPlan 用 state.instances), 所以每帧仍然各导各的。
    * ！预览默认强制 RGB565; 只有勾了「跟随格式」才按 inst.fmt 渲染 (GRAY 等只影响导出)。 */
   const followFmt = !!state.ui.previewFollowFmt
-  return state.instances.filter(isInstanceVisible).map(inst => ({
+  return state.instances.filter(isPreviewShown).map(inst => ({
     inst,
     proc: inst.kind === 'ring' ? null
       : instanceProc(followFmt ? inst : { ...inst, fmt: 'RGB565' }),
@@ -3372,7 +3481,7 @@ function arraySignature(inst) {
   if (!asset) return JSON.stringify(['none', inst.id])
   if (inst.kind === 'text') {
     return JSON.stringify(['text', asset.id, asset.src.length, asset.font?.glyphW, asset.font?.glyphH,
-      asset.font?.charset, asset.font?.custom, inst.fmt, screen.value.grayPack, !!inst.fullSet,
+      asset.font?.charset, asset.font?.custom, asset.font?.text, inst.fmt, screen.value.grayPack, !!inst.fullSet,
       [...new Set(String(inst.text || ''))].sort().join('')])
   }
   if (inst.frame != null && inst.frame >= 0) {
@@ -3725,7 +3834,9 @@ ${isRect ? `
 #endif
 
 /* ===== 进度弧默认值 (运行时可用 Ring_SetArc/SetProgress/SetStartDeg/SetCaps 改) =====
- * 颜色: 网页里配了渐变时这里只取 0% 停靠点 —— 固件仍是平色, 不会假装支持渐变。 */
+ * 颜色: RING_ARC_TRACK_DEF / FILL_DEF 是平色兜底 (填充取网页渐变 0% 点)。
+ * 网页配了填充渐变时同一次导出还会生成 ring_grad.h; 把它覆盖到固件
+ * code/spi/ring_grad.h 并保持 RING_ARC_GRAD=1, 板端才会沿弧使用整条渐变。 */
 #define RING_ARC_TRACK_DEF ${hx(trackFlat)}
 #define RING_ARC_FILL_DEF  ${hx(fillFlat)}
 #define RING_ARC_START_DEF ${p(startDeg * 2, 4)}

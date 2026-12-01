@@ -21,6 +21,13 @@ gen_ring_spans.py —— 由 ring_config.h 生成"圆环每段逐行跨度表" r
 参数全部取自 code/lcd/ring_config.h, 与 bsp_ring.c 里的 ring_seg_split() 同一套口径:
     P_Q8 = round(PITCH_X10000 * 256 / 10000), BODY_Q8 = round(BODY_X10000 * 256 / 10000)
     段号 = relQ8 / P_Q8,  段体 = (relQ8 - 段号*P_Q8) < BODY_Q8
+
+像素角必须用**连续 Q8** 判弧/段/段体, 不能先四舍五入到 0.5°:
+    0.5° 量化会把弧末端 ~0.25° 内的像素推到 rel == RANGE 而丢掉 (最后一段没有
+    下一段认领这一列), 表就比 ring_paint_band 的逐像素射线判定少几列; 快路径按表
+    擦/画都碰不到 → 降档残带、升档末端缺像素 (2026-11 现场, DR2161)。
+    0.5° 只留给固件的 AA 颜色 (ring_seg_aa_color), 表的列覆盖必须跟 Q8 边界射线
+    a0 = arcStart*128 + seg*P_Q8 完全一致。
 """
 import re, sys, os, math
 
@@ -104,14 +111,16 @@ def main():
             r2 = dx * dx + dy * dy
             if r2 < RIN2 or r2 > ROUT2:
                 continue
-            a = int(round(math.degrees(math.atan2(dy, dx)) * 2)) % ANG
-            rel = (a - START) % ANG
-            if rel * 128 >= RANGE * 128:
+            # 连续 Q8 (整圈 = 720*128); 不能先量化到 0.5°, 否则末段少列
+            a_f = math.degrees(math.atan2(dy, dx)) * 2.0
+            rel_q8 = ((a_f - START) % ANG) * 128.0
+            if rel_q8 > RANGE * 128 + 1e-6:
                 continue
-            seg = (rel * 128) // P_Q8
+            seg = int(rel_q8 // P_Q8)
             if seg >= N:
-                continue
-            rows[seg].setdefault(y, []).append((x, (rel * 128) - seg * P_Q8 < BODY_Q8))
+                seg = N - 1
+            rows[seg].setdefault(y, []).append(
+                (x, (rel_q8 - seg * P_Q8) < BODY_Q8 + 1e-6))
 
     body = []
     ofs = [0] * (N + 1)
