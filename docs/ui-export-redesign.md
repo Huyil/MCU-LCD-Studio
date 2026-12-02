@@ -76,8 +76,17 @@
     - `ui_task.h` 按页面自动声明这些函数; 只有静态层的页也有 `Enter`, 没有 `CB`/`Exit`;
   - **变量模式不带头/尾字符串** —— 前后字体/字号可能不同, 要加标签请单独放文字/图片层（`prefix`/`suffix` 已移除）;
   - **内置字体 + 字重**: 网页自带 **MiSans / HarmonyOS Sans SC / OPPO Sans 4.0**（原始 TTF 是全字库
-    7~22MB/个，已按 4346 常用字——ASCII + GB2312 一级字库 + 常用标点——子集转 woff2，约 0.5MB/个，
-    见 `src/assets/fonts/` 与 `src/style.css` 的 `@font-face`；OPPO 是可变字体一个文件覆盖 100~700）;
+    7~22MB/个，已按 4346 常用字——ASCII + GB2312 一级字库 + 常用标点——子集转 woff2，约 0.5MB/个；
+    OPPO 是可变字体一个文件覆盖 100~700）;
+  - **字体按字选面（首屏秒开）**: 每个字重再拆两片 —— `xxx-latin.woff2`（数字/字母/常用符号，
+    ~20KB）+ 全量 CJK 包，两条 `@font-face` 用**互补的 `unicode-range`**。纯数字界面只下载 20KB；
+    只有真画到中文才拉全量包。声明在 `src/assets/fonts/fonts.css`（由 `scripts/gen-font-subsets.py` 生成，
+    别手改），`src/style.css` 只 `@import` 它;
+  - **首屏字体闸**: canvas 画字是同步的，字体没到就会画成回退字体（字宽/字形都不对，还会被
+    `sysRenderCache` 缓存住）。所以打开工程时先把 `state.ui.fontsReady` 置 false，预览只铺底色；
+    等工程用到的字体 `document.fonts.load(spec, text)` 真到了、`refreshFontMetrics()` 丢掉回退字体的
+    度量后再放行（`waitForProjectFonts()`）。超过 220ms 还没好才显示「字体加载中」，8s 兜底放行
+    （字体迟到也会在 `loadingdone` 时再刷一遍度量）;
     **默认字体 = `MiSans`**（`store.DEFAULT_FONT`）; **字重按 PS 叫法**（Light / Regular / Medium /
     DemiBold / Bold…，`store.weightName()` 给任意数值取最近的样式名）：
     静态字体（MiSans 5 档、HarmonyOS SC 4 档）给**下拉选样式**，只有这些文件；

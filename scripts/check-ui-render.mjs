@@ -472,15 +472,39 @@ try {
          Object.values(fileOf).every(f => fs.existsSync(new URL(f + '.woff2', dir))) &&
          st.includes("variable: true") && st.includes('min: 100, max: 700')
      })())
-  ok('内置字体: @font-face 与字体文件一一对上 (MiSans/HarmonyOS/OPPO)',
+  ok('内置字体: @font-face 与字体文件一一对上 (拉丁子集 + 全量 CJK, 区间互补)',
      (() => {
        const css = fs.readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
+       const face = fs.readFileSync(new URL('../src/assets/fonts/fonts.css', import.meta.url), 'utf8')
        const need = ['misans-300', 'misans-400', 'misans-500', 'misans-600', 'misans-700',
          'harmonyos-sc-300', 'harmonyos-sc-400', 'harmonyos-sc-500', 'harmonyos-sc-700', 'oppo-sans-var']
        const dir = new URL('../src/assets/fonts/', import.meta.url)
-       return need.every(n => css.includes(n + '.woff2') && fs.existsSync(new URL(n + '.woff2', dir))) &&
-         css.includes("font-family: 'MiSans'") && css.includes("font-family: 'HarmonyOS Sans SC'") &&
-         css.includes("font-family: 'OPPO Sans 4.0'") && css.includes('font-weight: 100 700')
+       /* 每个字重两条声明: <base>-latin.woff2 (数字/字母, 秒开) + <base>.woff2 (全量 CJK) */
+       const latinDecl = need.filter(n => face.includes(n + '-latin.woff2') && fs.existsSync(new URL(n + '-latin.woff2', dir)))
+       const fullDecl = need.filter(n => face.includes("'" + './' + n + ".woff2'") && fs.existsSync(new URL(n + '.woff2', dir)))
+       /* 两条声明都必须带 unicode-range (互补), 否则浏览器可能给数字也拉 500KB 全量包 */
+       const ranges = (face.match(/unicode-range:/g) || []).length
+       return css.includes("@import './assets/fonts/fonts.css'") &&
+         latinDecl.length === need.length && fullDecl.length === need.length && ranges >= need.length * 2 &&
+         face.includes("font-family: 'MiSans'") && face.includes("font-family: 'HarmonyOS Sans SC'") &&
+         face.includes("font-family: 'OPPO Sans 4.0'") && face.includes('font-weight: 100 700')
+     })())
+  ok('首屏字体闸: 字体没到位时只铺底色 + 提示「字体加载中」(不再先画回退字体的错字)',
+     (() => {
+       const st = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8')
+       const stage = fs.readFileSync(new URL('../src/components/ScreenStage.vue', import.meta.url), 'utf8')
+       return st.includes('export async function waitForProjectFonts') &&
+         st.includes('state.ui.fontsReady = false') && st.includes('state.ui.fontsGate = true') &&
+         st.includes('ensureFont(s.family, s.weight, s.size, s.text)') &&
+         stage.includes('if (!state.ui.fontsReady)') && stage.includes('字体加载中') &&
+         stage.includes('!state.ui.fontsReady')
+     })())
+  ok('字体按字选面: 拉丁子集远小于全量 CJK 包 (数字界面只下载 ~20KB, 不再等 500KB)',
+     (() => {
+       const dir = new URL('../src/assets/fonts/', import.meta.url)
+       const bases = ['misans-400', 'harmonyos-sc-400', 'oppo-sans-var']
+       return bases.every(b =>
+         fs.statSync(new URL(b + '-latin.woff2', dir)).size * 8 < fs.statSync(new URL(b + '.woff2', dir)).size)
      })())
   ok('＋文字弹窗: 数字模式额外给一条 0~9 字模预览 (就是导出的那份)',
      txt.includes('数字字模 (导出给固件的那份)') && txt.includes("DIGIT_CHARS = '-.0123456789'") &&

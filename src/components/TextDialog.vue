@@ -432,9 +432,11 @@ watch(() => [draft.source, draft.content, draft.text, draft.spacing, draft.fmt, 
   if (!show.value) return
   clearTimeout(pvTimer)
   pvTimer = setTimeout(async () => {
-    /* 内置字体要走网络加载: 等它 ready 再画, 否则第一张会画成后备字体并进缓存 */
+    /* 内置字体要走网络加载: 等它 ready 再画, 否则第一张会画成后备字体并进缓存。
+     * ！要带上这次真正画的字: 字体按 unicode-range 分"拉丁子集 / 全量 CJK", 不带字只会等子集。 */
     if (draft.source === 'system' || isNum.value) {
-      await ensureFont(draft.family, draft.weight || 400, draft.size || 20)
+      const sample = isNum.value ? String(numText.value ?? '') : String(draft.text || '')
+      await ensureFont(draft.family, draft.weight || 400, draft.size || 20, sample)
       clearSysFontCache()
     }
     let cv = null
@@ -499,7 +501,7 @@ watch(() => [draft.content, draft.color, draft.family, draft.size, draft.weight,
   clearTimeout(pvTimer2)
   pvTimer2 = setTimeout(async () => {
     try {
-      await ensureFont(draft.family, draft.weight || 400, draft.size || 20)
+      await ensureFont(draft.family, draft.weight || 400, draft.size || 20, ASCII_PRINTABLE)
       clearSysFontCache()
       const f = asciiFont.value
       if (!f) { asciiUrl.value = ''; lastAsciiCv = null; return }

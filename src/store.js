@@ -69,6 +69,10 @@ export const state = reactive({
     canRedo: false,         // 重做栈非空
     zoom: 0,                // 0 = 自适应
     showGrid: true,
+    /* 首屏字体闸: false = 工程字体还没 load 完, 预览只铺底色, 不画回退字体的错字。
+     * fontsGate = "等了一会儿还没好" (慢网才显示"字体加载中"), 见 waitForProjectFonts。 */
+    fontsReady: true,
+    fontsGate: false,
     previewFollowFmt: false, // false = 预览统一按 RGB565; true = 按图层的导出格式 (GRAY 等) 渲染
     tab: 'export',
   },
@@ -139,11 +143,13 @@ export function weightRangeOf(family) {
   const f = fontInfo(family)
   return f.variable ? { min: f.min || 100, max: f.max || 900 } : null
 }
-/** 确认字体已就绪 (canvas 画字前必须等它加载完, 否则会画成后备字体) */
-export async function ensureFont(family, weight = 400, size = 32) {
+/** 确认字体已就绪 (canvas 画字前必须等它加载完, 否则会画成后备字体)。
+ *  ！text 别省: 内置字体按 unicode-range 拆成"拉丁子集 + 全量 CJK"两个文件, 不给 text 时
+ *    document.fonts.load 只按默认字符(空格)挑, 只会等拉丁子集 —— 中文那次还是画成回退字体。 */
+export async function ensureFont(family, weight = 400, size = 32, text) {
   try {
     if (typeof document === 'undefined' || !document.fonts?.load) return
-    await document.fonts.load(`${weight} ${Math.max(8, Math.round(size))}px "${family}"`)
+    await document.fonts.load(`${weight} ${Math.max(8, Math.round(size))}px "${family}"`, text == null ? undefined : String(text))
   } catch (e) { /* 忽略 */ }
 }
 
@@ -170,14 +176,17 @@ export const WIN_FONTS = [
  * ========================================================================== */
 let sysFontSuspect = false          /* 有没有在"字体没就绪"时画过内置系统字 */
 export function isBuiltinFamily(family) { return BUILTIN_FONTS.some(f => f.family === family) }
-/** 某族/字重/字号现在能不能真的画出来 (老浏览器没有 document.fonts 时不判, 与旧行为一致) */
-export function fontsAvailable(family, weight = 400, size = 32) {
+/** 某族/字重/字号能不能真的画出这段文字 (老浏览器没有 document.fonts 时不判, 与旧行为一致) */
+export function fontsAvailable(family, weight = 400, size = 32, text) {
   try {
     if (typeof document === 'undefined' || !document.fonts?.check) return true
-    return document.fonts.check(`${weight} ${Math.max(4, Math.round(size))}px "${family}"`)
+    const spec = `${weight} ${Math.max(4, Math.round(size))}px "${family}"`
+    return document.fonts.check(spec, text == null ? undefined : String(text))
   } catch (e) { return true }
 }
-/** 工程里"用 canvas 画系统字"实际会请求的 (family/weight/size) 清单 */
+/** 工程里"用 canvas 画系统字"实际会请求的 (family/weight/size/text) 清单。
+ *  text = 这个规格真正要画的字 (同一规格的图层拼在一起): 字体按 unicode-range 分文件,
+ *  只有带上字才知道该等哪个文件 (数字等拉丁子集 / 中文等全量 CJK)。 */
 export function neededFontSpecs() {
   const out = new Map()
   for (const inst of state.instances || []) {
@@ -187,7 +196,10 @@ export function neededFontSpecs() {
     const weight = Math.max(100, Math.min(900, Math.round(cfg.bold ? 700 : (cfg.weight || 400))))
     const size = Math.max(4, Math.round(+cfg.size || 20))
     const sig = `${family}|${weight}|${size}`
-    if (!out.has(sig)) out.set(sig, { family, weight, size })
+    const text = String(cfg.text == null ? '' : cfg.text)
+    const prev = out.get(sig)
+    if (!prev) out.set(sig, { family, weight, size, text })
+    else if (text.length < 400) prev.text += text
   }
   return [...out.values()]
 }
@@ -195,9 +207,9 @@ export function neededFontSpecs() {
 export async function ensureFontsReady() {
   const specs = neededFontSpecs().filter(s => isBuiltinFamily(s.family))
   if (!specs.length) return { ok: true, missing: [] }     /* 工程里没有系统字: 不拦 */
-  await Promise.all(specs.map(s => ensureFont(s.family, s.weight, s.size)))
+  await Promise.all(specs.map(s => ensureFont(s.family, s.weight, s.size, s.text)))
   const missing = [...new Set(specs
-    .filter(s => !fontsAvailable(s.family, s.weight, s.size))
+    .filter(s => !fontsAvailable(s.family, s.weight, s.size, s.text))
     .map(s => `${s.family} ${s.weight}`))]
   if (!missing.length && sysFontSuspect) refreshFontMetrics()   /* 丢掉回退字体画出来的那一份 */
   return { ok: missing.length === 0, missing }
@@ -292,7 +304,7 @@ export function renderSysFontCanvas(cfg) {
   const weight = Math.max(100, Math.min(900, Math.round(cfg.bold ? 700 : (cfg.weight || 400))))
   const font = `${weight} ${Math.round(cfg.size * SS)}px "${family}", sans-serif`
   /* ！字体没就绪时 canvas 会静默用回退字体画 —— 记一笔, 导出前核定 (ensureFontsReady) 会据此清缓存 */
-  if (isBuiltinFamily(family) && !fontsAvailable(family, weight, cfg.size)) sysFontSuspect = true
+  if (isBuiltinFamily(family) && !fontsAvailable(family, weight, cfg.size, all)) sysFontSuspect = true
   const meas = document.createElement('canvas').getContext('2d')
   meas.font = font
   const sp = Math.round((cfg.spacing || 0) * SS)          // 字间距 (允许负数: 字叠字)
@@ -553,7 +565,9 @@ export async function removeFont(id) {
 export async function initCustomFonts() {
   try {
     const all = await idbAll()
-    for (const rec of all) {
+    /* 并行解码: 以前逐个 await, 工程里带 3 个字体时首屏要串行等三份 (每份几 MB 的 base64),
+     * 就是"打开后半天字才是对的"那一段。 */
+    await Promise.all(all.map(async (rec) => {
       try {
         const face = new FontFace(rec.name, rec.data)
         await face.load()
@@ -562,7 +576,7 @@ export async function initCustomFonts() {
         fontData.set(rec.id, { id: rec.id, name: rec.name, ext: fontExtOf(rec.name), data: rec.data })
         state.customFonts.push({ id: rec.id, name: rec.name })
       } catch (e) { /* 跳过坏字体 */ }
-    }
+    }))
   } catch (e) { /* IndexedDB 不可用 */ }
 }
 
@@ -571,9 +585,9 @@ async function restoreFontsFromProject(fonts) {
   if (!Array.isArray(fonts) || !fonts.length) return
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return
   let added = 0
-  for (const f of fonts) {
-    if (!f || !f.data || !f.name) continue
-    if (state.customFonts.some(x => x.name === f.name)) continue
+  await Promise.all(fonts.map(async (f) => {
+    if (!f || !f.data || !f.name) return
+    if (state.customFonts.some(x => x.name === f.name)) return
     try {
       const data = b64ToAb(f.data)
       const face = new FontFace(f.name, data)
@@ -586,8 +600,10 @@ async function restoreFontsFromProject(fonts) {
       state.customFonts.push({ id, name: f.name })
       added++
     } catch (e) { /* 跳过坏字体 */ }
-  }
-  if (added) state._imgTick++
+  }))
+  /* 字体到位后必须重算度量: 之前按回退字体量出来的字宽/字高还在 numFontSysCache / sysRenderCache 里,
+   * 光 _imgTick++ 只会重画, 用的仍是旧度量 */
+  if (added) { state._imgTick++; refreshFontMetrics() }
 }
 
 export function addSysInstance(cfg, fmt = 'GRAY') {
@@ -2943,6 +2959,10 @@ export function refreshFontMetrics() {
   numFontSysCache.clear()
   asciiFontSysCache.clear()
   procCache.clear(); codeCache.clear(); pixelCache.clear()
+  /* 素材栏里「文字」卡片的缩略图是 instanceProc 的快照, 按签名缓存 (textMaterialSeen):
+   * 不清的话字体到位后画布对了, 左栏缩略图还停在回退字体那一版。 */
+  textMaterialSeen.clear()
+  scheduleTextMaterialSync(0)
   sysFontSuspect = false          /* 缓存清干净了, "画过回退字体"这件事也一并作废 */
   let touched = false
   for (const inst of state.instances || []) {
@@ -2972,9 +2992,57 @@ export async function ensureProjectFontsAndRefresh() {
     const sig = `${cfg.family}|${weight}|${size}`
     if (seen.has(sig)) continue
     seen.add(sig)
-    await ensureFont(cfg.family || DEFAULT_FONT, weight, size)
+    await ensureFont(cfg.family || DEFAULT_FONT, weight, size, cfg.text)
   }
   return refreshFontMetrics()
+}
+
+/* ============================================================================
+ *  首屏"字体闸" (2026-12-02)
+ *
+ *  现场: 每次打开编辑器, 数字/文字先按**回退字体**画出来 (字宽/字形都不对), 要等好几秒
+ *  才"变回正确的字"。原因是 canvas 同步画字, 而内置字体是网络上的 woff2 —— 首帧必然还没到。
+ *
+ *  现在: 打开工程时先把 state.ui.fontsReady 置 false, 预览画布只铺底色 (不画错的字),
+ *  等工程用到的字体真的 load 完 → refreshFontMetrics() 丢掉回退字体的度量 → 再放行重绘。
+ *  超过 220ms 还没好, 才在预览上盖一条"字体加载中"; 8s 兜底放行 (断网时至少能编辑)。
+ *
+ *  ！为什么不是"先画着, 等字体到了再重画": 回退字体的字宽会被 sysRenderCache /
+ *    numFontSysCache 缓存住, 重画也还是错的那一份 —— 这是导出前那道闸 (ensureFontsReady)
+ *    当初存在的同一个原因。
+ * ========================================================================== */
+let fontGateSeq = 0
+let fontGateTimer = 0
+export async function waitForProjectFonts({ timeoutMs = 8000 } = {}) {
+  if (typeof document === 'undefined' || !document.fonts?.load) { state.ui.fontsReady = true; return true }
+  const seq = ++fontGateSeq
+  state.ui.fontsReady = false
+  clearTimeout(fontGateTimer)
+  fontGateTimer = setTimeout(() => {
+    if (seq === fontGateSeq) state.ui.fontsGate = true      /* 慢网才显示"字体加载中", 快的时候不闪 */
+  }, 220)
+
+  const specs = neededFontSpecs()
+  const job = Promise.all(specs.map(s =>
+    ensureFont(s.family, s.weight, s.size, s.text).catch(() => {})))
+  let timedOut = false
+  await Promise.race([job, new Promise(res => setTimeout(res, timeoutMs)).then(() => { timedOut = true })])
+  if (seq !== fontGateSeq) return false                    /* 期间又开了别的工程: 交给后来那次 */
+  /* 超时 = 字体还没到 (断网/极慢): 先放行让用户能编辑, 但**等它到的那一刻再刷一次度量**,
+   * 否则会停在回退字体那一版 (旧 bug 的复发路径)。 */
+  if (timedOut) {
+    const onDone = () => {
+      try { document.fonts.removeEventListener('loadingdone', onDone) } catch (e) {}
+      try { refreshFontMetrics() } catch (e) {}
+    }
+    try { document.fonts.addEventListener('loadingdone', onDone) } catch (e) {}
+  }
+
+  clearTimeout(fontGateTimer)
+  refreshFontMetrics()
+  state.ui.fontsReady = true
+  state.ui.fontsGate = false
+  return true
 }
 
 export function addTextInstance(assetId) {
@@ -4219,7 +4287,9 @@ export function flushLocalPersistence() {
 }
 
 export function initPersistence() {
-  initCustomFonts()   // 本地字体文件恢复 (异步)
+  /* 先关闸再恢复: 首帧就会跑到, 不能等异步回来了才关 (否则先画一版错字) */
+  state.ui.fontsReady = false
+  const customFontsJob = initCustomFonts()   // 本地字体文件恢复 (异步, 并行解码)
   cloudProbe()        // 在线存档可用性探测 (异步)
   void cloudOpenFromUrl()   // /lcd/<档名> 直链 → 自动载入那份存档 (没有档名时什么都不做)
   initRingAnimator()  // 圆环白斑自动旋转 (100ms/步)
@@ -4284,6 +4354,13 @@ export function initPersistence() {
     clearTimeout(dirtyTimer)
     dirtyTimer = setTimeout(() => { cloud.dirty = projectDirtyNow() }, 250)
   }, { deep: true, immediate: true })
+
+  /* 字体闸: 等自定义字体恢复 + 工程用到的内置字体 load 完, 再放行首屏绘制 */
+  void (async () => {
+    /* IndexedDB 被别的标签页锁住时 idbAll 可能永远不 resolve —— 最多等 3s, 别把首屏卡死 */
+    try { await Promise.race([customFontsJob, new Promise(r => setTimeout(r, 3000))]) } catch (e) { /* 字体库不可用: 照常开 */ }
+    await waitForProjectFonts()
+  })()
 
   // 预热图片解码缓存
   watch(() => state.assets.map(a => a.id).join(','), () => {
@@ -4574,7 +4651,9 @@ export function importProject(json) {
   normalizeInstanceStores()
   state.frameGroups = Array.isArray(d.frameGroups) ? d.frameGroups : []
   state.pages = d.pages || {}          // 每页: 刷新周期 + 定时跳转 (老工程没有这一项 → 空)
-  if (Array.isArray(d.fonts) && d.fonts.length) restoreFontsFromProject(d.fonts)
+  state.ui.fontsReady = false            /* 新工程的字体可能不一样: 关闸, 免得先画一版错字 */
+  const fontsJob = Array.isArray(d.fonts) && d.fonts.length ? restoreFontsFromProject(d.fonts) : Promise.resolve()
+  void fontsJob.catch(() => {}).then(() => waitForProjectFonts())
   // SVG 素材: 重建 svgImageCache
   svgImageCache.clear()
   for (const a of state.assets) {

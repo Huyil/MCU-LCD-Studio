@@ -192,6 +192,14 @@ function render() {
     cv.width = sc.value.w; cv.height = sc.value.h
   }
   const ctx = cv.getContext('2d')
+  /* 字体闸: 工程字体还没到 (state.ui.fontsReady=false) 时只铺底色。
+   * 不要让 canvas 先画一版回退字体的字 —— 那版的字宽会被缓存住, 字体到了也"变不回来"。 */
+  if (!state.ui.fontsReady) {
+    const bg = rgb565To888(sc.value.bg ?? 0)
+    ctx.fillStyle = `rgb(${bg.r}, ${bg.g}, ${bg.b})`
+    ctx.fillRect(0, 0, cv.width, cv.height)
+    return
+  }
   paintFrame(ctx, { w: cv.width, h: cv.height, layers: frameLayers(), bg: sc.value.bg })
   // 圆屏几何 (蒙版 / 红色警告 / store.warnings 三处共用同一来源)
   const geom = sc.value.round ? roundGeom(sc.value) : null
@@ -443,6 +451,11 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
             <!-- 网格 -->
             <div v-if="state.ui.showGrid" class="grid" :style="{ backgroundSize: (16 * zoom) + 'px ' + (16 * zoom) + 'px' }"></div>
 
+            <!-- 字体加载中 (只在慢网显示: 220ms 内好了就不闪) -->
+            <div v-if="!state.ui.fontsReady" class="fontgate" :class="{ show: state.ui.fontsGate }">
+              <span class="fontgate-box"><i class="fontgate-spin"></i>字体加载中…</span>
+            </div>
+
             <!-- 对齐参考线: 分数线 (1/5 1/4 1/3 中线) + 被拖对象中心的十字延长线 -->
             <div v-if="guides.on" class="guides">
               <div v-for="(g, i) in guides.v" :key="'gv' + i" class="gline gv" :class="g.cls" :style="{ left: g.pos + 'px' }">
@@ -539,6 +552,26 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
   display: block;
   image-rendering: pixelated;
 }
+.fontgate {
+  position: absolute; inset: 0; z-index: 3;
+  display: grid; place-items: center;
+  background: rgba(10, 13, 17, .5);
+  pointer-events: none;
+  opacity: 0; transition: opacity .18s;
+}
+.fontgate.show { opacity: 1; }
+.fontgate-box {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 14px; border-radius: 999px;
+  background: rgba(20, 26, 33, .94); border: 1px solid var(--border);
+  color: var(--text-dim); font-size: 12px;
+}
+.fontgate-spin {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: fontgate-spin .8s linear infinite;
+}
+@keyframes fontgate-spin { to { transform: rotate(360deg); } }
 .grid {
   position: absolute; inset: 0; pointer-events: none;
   background-image:

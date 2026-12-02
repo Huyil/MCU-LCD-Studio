@@ -1,17 +1,7 @@
 /* ---------------- 内置字体 (MiSans / HarmonyOS Sans / OPPO Sans) ----------------
- * 原始 TTF 是全字库 (7~22MB/个), 这里按 4346 常用字 (ASCII + GB2312 一级字库 + 常用标点)
- * 子集转成 woff2 (~0.5MB/个), 浏览器只在真正用到时才下载对应字重。 */
-@font-face { font-family: 'MiSans'; font-weight: 300; font-display: swap; src: url('./assets/fonts/misans-300.woff2') format('woff2'); }
-@font-face { font-family: 'MiSans'; font-weight: 400; font-display: swap; src: url('./assets/fonts/misans-400.woff2') format('woff2'); }
-@font-face { font-family: 'MiSans'; font-weight: 500; font-display: swap; src: url('./assets/fonts/misans-500.woff2') format('woff2'); }
-@font-face { font-family: 'MiSans'; font-weight: 600; font-display: swap; src: url('./assets/fonts/misans-600.woff2') format('woff2'); }
-@font-face { font-family: 'MiSans'; font-weight: 700; font-display: swap; src: url('./assets/fonts/misans-700.woff2') format('woff2'); }
-@font-face { font-family: 'HarmonyOS Sans SC'; font-weight: 300; font-display: swap; src: url('./assets/fonts/harmonyos-sc-300.woff2') format('woff2'); }
-@font-face { font-family: 'HarmonyOS Sans SC'; font-weight: 400; font-display: swap; src: url('./assets/fonts/harmonyos-sc-400.woff2') format('woff2'); }
-@font-face { font-family: 'HarmonyOS Sans SC'; font-weight: 500; font-display: swap; src: url('./assets/fonts/harmonyos-sc-500.woff2') format('woff2'); }
-@font-face { font-family: 'HarmonyOS Sans SC'; font-weight: 700; font-display: swap; src: url('./assets/fonts/harmonyos-sc-700.woff2') format('woff2'); }
-/* OPPO Sans 4.0 是可变字体 (wght 100~700), 一个文件覆盖全部字重 */
-@font-face { font-family: 'OPPO Sans 4.0'; font-weight: 100 700; font-display: swap; src: url('./assets/fonts/oppo-sans-var.woff2') format('woff2'); }
+ * 声明拆到 assets/fonts/fonts.css: 每个字重 = 拉丁子集 (~22KB, 带 unicode-range) + 全量 CJK (~0.5MB)。
+ * 数字/字母界面只下载子集; 画到中文才拉全量。文件由 scripts/gen-font-subsets.py 生成。 */
+@import './assets/fonts/fonts.css';
 
 :root {
   --bg: #101418;
