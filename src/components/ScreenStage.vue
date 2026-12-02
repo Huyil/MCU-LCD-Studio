@@ -150,13 +150,12 @@ function beginDrag(inst, e) {
 function ovDown(e, inst, force = false) {
   e.preventDefault()
   e.stopPropagation()
-  if (inst.locked) return   // 锁定: 覆盖层 pointer-events:none 兜底, 此处再拦截
   // 覆盖层是矩形: 统一走画布命中 —— 可见像素优先, 没有可见像素时退回最上层包围盒
   // (圆环的洞/四角是透明的, 直接像素判定会让点击"没反应"; 有下层可见像素时才点穿)
   const hit = force ? inst : hitTest(e)
-  if (hit && hit.locked) return
   state.ui.selectedId = hit ? hit.id : null
-  if (hit) beginDrag(hit, e)
+  if (!hit || hit.locked) return      // 锁定层只选中(看边框), 不拖
+  beginDrag(hit, e)
 }
 
 function openInst(inst) {
@@ -271,10 +270,26 @@ function hitTest(e) {
 function onCanvasDown(e) {
   e.preventDefault()   // 阻止浏览器框选文字, 防止拖动实例被打断
   const hit = hitTest(e)
-  if (hit && hit.locked) { return }   // 锁定: 不选中、不拖拽, 完全穿透
   state.ui.selectedId = hit ? hit.id : null
-  if (!hit) return
+  /* 锁定层: **可以选中看边框/改属性**, 只是不跟着拖 (以前是整层点不到, 想看一眼框都不行) */
+  if (!hit || hit.locked) return
   beginDrag(hit, e)
+}
+
+/* 双击画布: 打开命中的图层 (锁定层的覆盖框是 pointer-events:none, 双击到不了 .inst 上) */
+function onCanvasDblClick(e) {
+  const hit = hitTest(e)
+  if (!hit) return
+  state.ui.selectedId = hit.id
+  openInst(hit)
+}
+
+/* 点画框外的灰底/装裱留白 → 取消选中。
+ * ！整屏素材铺满时, 画布内点哪儿都会命中那个素材, 只有画布外这块空白能"点空"。 */
+function onStageDown(e) {
+  const t = e.target
+  if (t && t.closest && t.closest('.frame')) return
+  if (state.ui.selectedId) state.ui.selectedId = null
 }
 
 const dragState = { inst: null, sx: 0, sy: 0, ox: 0, oy: 0 }
@@ -436,7 +451,7 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
     </div>
 
     <div class="stagepos">
-      <div class="stagewrap" ref="wrapEl" @scroll="tick++" @dragover="onDragOver" @dragleave="dropHint = false" @drop="onDrop">
+      <div class="stagewrap" ref="wrapEl" @scroll="tick++" @pointerdown="onStageDown" @dragover="onDragOver" @dragleave="dropHint = false" @drop="onDrop">
         <div class="assembly" :style="{ padding: Math.max(6, 10 * Math.min(1, zoom / 2)) + 'px' }">
           <div
             class="frame"
@@ -446,6 +461,7 @@ const sel = computed(() => state.instances.find(i => i.id === state.ui.selectedI
             @pointermove="onMove"
           >
             <canvas ref="canvasEl" class="lcd"
+              @dblclick="onCanvasDblClick"
               :style="{ width: sc.w * zoom + 'px', height: sc.h * zoom + 'px' }"></canvas>
 
             <!-- 网格 -->

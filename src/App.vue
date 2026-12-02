@@ -8,16 +8,72 @@ import FontSplitDialog from './components/FontSplitDialog.vue'
 import TextDialog from './components/TextDialog.vue'
 import RingDialog from './components/RingDialog.vue'
 import FrameGroupDialog from './components/FrameGroupDialog.vue'
-import { state, removeInstance, duplicateInstance, updateInstance, initPersistence, screen, undo, redo, copySelectedToClipboard } from './store.js'
+import { state, removeInstance, duplicateInstance, updateInstance, initPersistence, screen, undo, redo,
+  copySelectedToClipboard, pasteToStage } from './store.js'
 
 initPersistence()
 let copyTimer = null
+function toast(msg) {
+  state.ui.copyMsg = msg
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { state.ui.copyMsg = '' }, 1600)
+}
+/* 有任何弹窗打开时, 快捷键/粘贴都归弹窗自己管 (多帧画板有自己的一套) */
+function dialogOpen() {
+  return !!(state.ui.dialogInstanceId || state.ui.dialogNewAssetId ||
+    state.ui.dialogFontAssetId || state.ui.dialogTextId || state.ui.dialogTextNew ||
+    state.ui.dialogSysId || state.ui.dialogSysNew ||
+    state.ui.dialogRingId || state.ui.dialogRingNew || state.ui.dialogFrameGroup)
+}
+function isTyping() {
+  const ae = document.activeElement
+  return !!ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable)
+}
+
+/* ---- 主画布 Ctrl+V: 多帧画板里复制的帧/图层、主画布自己复制的对象、别的程序的图片/文字 ----
+ * 走 paste 事件而不是 keydown: 它带 clipboardData, 不需要申请剪贴板权限 (跨程序粘贴也能用)。 */
+async function onPaste(e) {
+  if (dialogOpen() || isTyping()) return          // 弹窗/输入框: 让它们自己处理
+  const cd = e.clipboardData
+  if (!cd) return
+  const txt = cd.getData('text/plain')
+  if (txt) {
+    try {
+      const p = JSON.parse(txt)
+      if (p?.__lcdLayer) {
+        e.preventDefault()
+        const inst = pasteToStage({ payload: p })
+        toast(inst ? '已粘贴到画布 (居中)' : '粘贴失败: 这个对象粘不到画布')
+        return
+      }
+    } catch (err) { /* 普通文本 */ }
+    if (txt.trim() && !/^https?:\/\//i.test(txt.trim())) {
+      /* 纯文字 = 一个系统字文字层 (与多帧画板里的行为一致) */
+      e.preventDefault()
+      const inst = pasteToStage({
+        payload: { __lcdLayer: 1, kind: 'text', source: 'system', text: txt, color: 0xFFFF },
+      })
+      toast(inst ? '已粘贴文字层 (居中)' : '粘贴失败')
+      return
+    }
+  }
+  const item = [...(cd.items || [])].find(i => i.kind === 'file' && i.type.startsWith('image/'))
+  const file = item?.getAsFile?.() || [...(cd.files || [])].find(f => f.type.startsWith('image/'))
+  if (!file) return
+  e.preventDefault()
+  const dataURL = await new Promise((res, rej) => {
+    const fr = new FileReader()
+    fr.onload = () => res(fr.result)
+    fr.onerror = rej
+    fr.readAsDataURL(file)
+  }).catch(() => null)
+  if (!dataURL) { toast('粘贴失败: 读不出这张图'); return }
+  const inst = await pasteToStage({ payload: { __lcdLayer: 1, kind: 'image', name: file.name || 'paste', dataURL } })
+  toast(inst ? '已粘贴图片层 (居中)' : '粘贴失败')
+}
 
 function onKey(e) {
-  if (state.ui.dialogInstanceId || state.ui.dialogNewAssetId ||
-      state.ui.dialogFontAssetId || state.ui.dialogTextId || state.ui.dialogTextNew ||
-      state.ui.dialogSysId || state.ui.dialogSysNew ||
-      state.ui.dialogRingId || state.ui.dialogRingNew || state.ui.dialogFrameGroup) return
+  if (dialogOpen()) return
   /* 快捷键: Ctrl+C 允许焦点在图层行/按钮上 (选对象后焦点常在按钮);
    * 但输入框/文本域里保持浏览器原生复制。其它快捷键仍要求焦点在页面本体,
    * 防 Delete 误删 (点过右栏按钮后不触发)。 */
@@ -27,7 +83,7 @@ function onKey(e) {
   if (mod && e.key.toLowerCase() === 'c' && !typing) {
     e.preventDefault()
     copySelectedToClipboard().then(ok => {
-      state.ui.copyMsg = ok ? '已复制对象/参数 (多帧画板 Ctrl+V 新建图层)' : '没有可复制的对象'
+      state.ui.copyMsg = ok ? '已复制对象 (多帧画板 / 主画布都能 Ctrl+V 粘贴)' : '没有可复制的对象'
       clearTimeout(copyTimer)
       copyTimer = setTimeout(() => { state.ui.copyMsg = '' }, 1600)
     })
@@ -56,8 +112,14 @@ function onKey(e) {
   else handled = false
   if (handled) e.preventDefault()
 }
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('paste', onPaste)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('paste', onPaste)
+})
 </script>
 
 <template>
@@ -69,7 +131,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
       <div class="grow"></div>
       <div class="hint dim">
-        拖素材到屏幕 · 单击选中 · 双击微调 · 方向键移动(Shift×10) · Del 删除 · Ctrl+C 复制 · Ctrl+D 复制 · Ctrl+Z 撤回
+        拖素材到屏幕 · 单击选中 · 双击微调 · 方向键移动(Shift×10) · Del 删除 · Ctrl+C 复制 · Ctrl+V 粘贴 · Ctrl+D 复制 · Ctrl+Z 撤回
       </div>
       <span v-if="state.ui.copyMsg" class="tag copy-toast">{{ state.ui.copyMsg }}</span>
     </header>

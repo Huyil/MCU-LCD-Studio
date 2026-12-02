@@ -1060,6 +1060,107 @@ export async function copySelectedToClipboard() {
   await writeClipboardPayload(p)
   return true
 }
+/* ---------- 主预览粘贴 (Ctrl+V) ----------
+ * 来源三类:
+ *   · 多帧画板里复制的图层 (boardLayerPayload: 图片/帧 → assetId+frame, 文字 → source+参数);
+ *   · 主画布自己复制的图层 (instanceCopyPayload);
+ *   · 别的程序复制来的图片 / 纯文字。
+ * 主画布粘贴 = **新建一个图层** (居中), 复制来的参数只用来初始化新层, 覆盖不到已有图层。 */
+export function pastePayloadToStage(p, { x = null, y = null } = {}) {
+  if (!p || !p.__lcdLayer) return null
+  const sc = screen.value
+  const cx = x == null ? sc.w / 2 : +x
+  const cy = y == null ? sc.h / 2 : +y
+  const center = (inst) => {
+    if (inst) { inst.x = Math.round(cx - inst.w / 2); inst.y = Math.round(cy - inst.h / 2) }
+    return inst || null
+  }
+  const style = p.params && p.params.kind === p.kind ? p.params : p
+
+  /* ---- 文字层 ---- */
+  if (p.kind === 'text') {
+    const wantAsset = p.source === 'asset' || style.source === 'asset'
+    if (wantAsset) {
+      const a = p.assetId || style.assetId ? state.assets.find(x2 => x2.id === (p.assetId || style.assetId)) : null
+      if (a?.font) {
+        const inst = addTextInstance(a.id)
+        if (!inst) return null
+        updateInstance(inst.id, {
+          text: String(p.text ?? style.text ?? 'ABC'),
+          spacing: Math.round(+((style.spacing ?? p.spacing) || 0)),
+          fullSet: !!(style.fullSet ?? p.fullSet),
+          color: (style.color ?? p.color ?? 0xFFFF) & 0xFFFF,
+        })
+        return center(inst)
+      }
+      /* 跨工程粘字库文字: 没有对应字库素材 → 退回 PNG 图片层 (至少画面对) */
+      if (!p.dataURL) return null
+    } else {
+      const cfg = {
+        text: String(p.text ?? style.text ?? '文字'),
+        family: style.family || p.family || DEFAULT_FONT,
+        size: Math.max(4, Math.round(+((style.size ?? p.size) || 24))),
+        weight: Math.max(100, Math.min(900, Math.round(+((style.weight ?? p.weight) || 400)))),
+        bold: !!(style.bold ?? p.bold),
+        spacing: Math.round(+((style.spacing ?? p.spacing) || 0)),
+        offsetY: Math.round(+((style.offsetY ?? p.offsetY) || 0)),
+        lineGap: Math.round(+((style.lineGap ?? p.lineGap) || 0)),
+        rampSigma: Math.max(0, Math.min(2, +((style.rampSigma ?? p.rampSigma) || 0))),
+        glowThresh: Math.round(Math.max(0, Math.min(255, +((style.glowThresh ?? p.glowThresh) || 40)))),
+        glowSigma: Math.max(0, Math.min(12, +((style.glowSigma ?? p.glowSigma) || 0))),
+        glowGain: Math.max(0, Math.min(4, +((style.glowGain ?? p.glowGain) || 1))),
+        glowFit: !!(style.glowFit ?? p.glowFit),
+      }
+      const inst = addSysInstance(cfg, 'RGB565')
+      if (!inst) return null
+      inst.color = (style.color ?? p.color ?? 0xFFFF) & 0xFFFF
+      return center(inst)
+    }
+  }
+
+  /* ---- 图片 / 多帧素材里的某一帧 ---- */
+  let a = p.assetId ? state.assets.find(x2 => x2.id === p.assetId) : null
+  if (!a && p.dataURL) a = addBitmapAsset(String(p.name || 'paste_' + Date.now().toString(36)), p.dataURL, p.w, p.h)
+  if (!a) return null
+  const inst = addInstance(a.id, cx, cy)
+  if (!inst) return null
+  if (a.font && p.frame != null && p.frame >= 0) {
+    const f = a.font
+    const fr = Math.max(0, Math.min(Math.max(1, +f.frames || 1) - 1, Math.round(+p.frame || 0)))
+    const box = f.boxes?.[fr] || null
+    inst.frame = fr
+    inst.w = Math.max(1, Math.round(box ? box.w : f.glyphW))
+    inst.h = Math.max(1, Math.round(box ? box.h : f.glyphH))
+    inst.crop = box ? { x: box.x, y: box.y } : { x: 0, y: 0 }
+    if (f.frameColors && f.frameColors[fr] != null) inst.color = f.frameColors[fr] & 0xFFFF
+  }
+  if (p.color != null) inst.color = p.color & 0xFFFF
+  if (style.fmt) inst.fmt = style.fmt            /* 主画布复制来的对象: 连格式/镜像一起带过来 */
+  if (style.mirror != null) inst.mirror = !!style.mirror
+  inst.x = Math.round(cx - inst.w / 2)          /* 换帧后尺寸可能变, 重新按落点居中 */
+  inst.y = Math.round(cy - inst.h / 2)
+  state.ui.selectedId = inst.id
+  return inst
+}
+
+/** 主画布 Ctrl+V: payload 缺省时读系统剪贴板 (再退 localStorage) */
+export async function pasteToStage({ payload = null, x = null, y = null } = {}) {
+  let p = payload
+  if (!p) {
+    try { p = await readClipboardObject() } catch (e) { p = null }
+  }
+  if (!p) return null
+  /* 只有 PNG 的图片: 补上宽高 (跨程序复制来的图片没有 w/h) */
+  if (p.kind === 'image' && !p.assetId && p.dataURL && !(p.w > 0 && p.h > 0)) {
+    try {
+      const img = await loadImage(p.dataURL)
+      p.w = img.naturalWidth || img.width || 1
+      p.h = img.naturalHeight || img.height || 1
+    } catch (e) { return null }
+  }
+  return pastePayloadToStage(p, { x, y })
+}
+
 /** 读剪贴板 (先系统, 后 localStorage); 返回 payload | null */
 export async function readClipboardObject() {
   try {

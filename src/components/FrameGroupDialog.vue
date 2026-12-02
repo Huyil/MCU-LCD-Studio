@@ -767,7 +767,7 @@ async function copySelectedLayer() {
   const p = boardLayerPayload(l)
   if (!p) return false
   await writeClipboardPayload(p)
-  showPasteMsg(l.kind === 'text' ? '已复制文字层 (切到目标帧 Ctrl+V)' : '已复制图层 (切到目标帧 Ctrl+V)')
+  showPasteMsg(l.kind === 'text' ? '已复制文字层 (目标帧或主画布 Ctrl+V)' : '已复制图层/帧 (目标帧或主画布 Ctrl+V)')
   return true
 }
 
@@ -1186,7 +1186,7 @@ async function toLibrary() {
                 <label>H <input class="mono" type="number" min="1" v-model.number="selLayer.h" @change="clampLayer" /></label>
               </div>
             </div>
-            <div class="dim note">拖动素材可放到存储框外 (预览压暗区); 「自动设置尺寸」按所有可见素材的外接矩形收框。叠加帧只影响预览, 各帧数据仍独立。Ctrl+C 复制右栏选中的图层 · Ctrl+V 在当前帧新建一个图层 (文字层仍可双击编辑)。</div>
+            <div class="dim note">拖动素材可放到存储框外 (预览压暗区); 「自动设置尺寸」按所有可见素材的外接矩形收框。叠加帧只影响预览, 各帧数据仍独立。Ctrl+C 复制右栏选中的图层 · Ctrl+V 在当前帧新建一个图层 (文字层仍可双击编辑); 主画布也能 Ctrl+V 把复制的帧粘成一个图层。</div>
           </div>
         </div>
       </div>

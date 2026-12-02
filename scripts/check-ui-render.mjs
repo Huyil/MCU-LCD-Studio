@@ -1087,6 +1087,18 @@ for (const name of ['InstanceDialog', 'TextDialog', 'RingDialog', 'FontSplitDial
      /p\.kind === 'text'/.test(fgd) && /const style = p\.params\?\.kind === 'text'/.test(fgd) &&
      /frame\.layers\.push\(l\)/.test(fgd) && /已粘贴新文字层/.test(fgd) &&
      /已粘贴新图片层/.test(fgd) && /p\.params/.test(storeSrc))
+  ok('粘贴: 主画布 Ctrl+V 能粘多帧画板复制的帧/图层 (paste 事件, 不用申请剪贴板权限)',
+     /addEventListener\('paste', onPaste\)/.test(app) && /pasteToStage/.test(app) &&
+     /export function pastePayloadToStage/.test(storeSrc) &&
+     /export async function pasteToStage/.test(storeSrc) &&
+     /f\.boxes\?\.\[fr\]/.test(storeSrc) && /inst\.frame = fr/.test(storeSrc))
+  ok('选中: 点画布外灰底取消选中 + 锁定层仍可点选看边框 (只是不拖)',
+     (() => {
+       const stageSrc = fs.readFileSync(new URL('../src/components/ScreenStage.vue', import.meta.url), 'utf8')
+       return /@pointerdown="onStageDown"/.test(stageSrc) && /closest\('\.frame'\)/.test(stageSrc) &&
+         /if \(!hit \|\| hit\.locked\) return/.test(stageSrc) &&
+         !/if \(hit && hit\.locked\) \{ return \}/.test(stageSrc)
+     })())
   ok('剪贴板: 同时写 image/png 与 text/plain JSON, 同一 origin 同步 localStorage',
      /ClipboardItem\(\{ 'image\/png': blob, 'text\/plain': text \}\)/.test(storeSrc) &&
      /localStorage\.setItem\(CLIP_KEY/.test(storeSrc) && /dataURL/.test(storeSrc) &&
