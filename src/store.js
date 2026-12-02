@@ -2178,6 +2178,67 @@ export function removeAsset(id) {
   svgImageCache.delete(id)
 }
 
+/* ---------- 一键清理: 只保留"正在用"的素材 ----------
+ * 现场: 工程换过几轮图, 素材栏越攒越多 —— 每张都进 localStorage / 工程 JSON / 一键导出目录,
+ * 最后分不清哪个还在用。这里给"当前工程"一个一键清理:
+ *   判定"在用" = 任何图层的 assetId (所有页面/分组)
+ *              + 多帧画板文档里引用的素材 (递归, 画板里拼的图也算在用)
+ *              + 文字图层自动生成的只读快照 (derivedText 对应图层还在)
+ *   清理前先跑一次 syncTextMaterialAssets(): 现在正在渲染的文字层先把快照补/更新进来
+ *   ("保留/添加现在渲染的素材"), 再删掉其余没被引用的。
+ * ！不碰"总素材库": 那是跨工程的, 删了本地工程素材后还能从总库拖回来。 */
+export function usedAssetIds() {
+  const used = new Set()
+  const queue = []
+  const add = (id) => { if (id && !used.has(id)) { used.add(id); queue.push(id) } }
+  const insts = state.instances || []
+  for (const inst of insts) add(inst.assetId)
+  /* 内置固件素材 (固件·数字/ASCII 字库…) 永远保留: 它们是「＋文字」里的内置字库,
+   * 而且每次打开都会由 installBuiltinAssets 重新装回来 —— 清掉只会让本次会话少了可选项。 */
+  for (const a of state.assets || []) {
+    if (a && (a.builtin || /^fw_/.test(String(a.id || '')))) add(a.id)
+  }
+  const byId = new Map((state.assets || []).map(a => [a.id, a]))
+  /* 文字层自动快照: 图层还在 → 快照就算在用 (sync 会按最新文字重建) */
+  for (const a of state.assets || []) {
+    if (a.derivedText && insts.some(i => i.id === a.derivedText)) add(a.id)
+  }
+  /* 多帧画板文档里引用的素材 (可能套娃, 用队列走完) */
+  while (queue.length) {
+    const a = byId.get(queue.pop())
+    const frames = a && a.frameGroupDoc && a.frameGroupDoc.frames
+    if (!Array.isArray(frames)) continue
+    for (const f of frames) {
+      for (const l of ((f && f.layers) || [])) add(l && l.assetId)
+    }
+  }
+  return used
+}
+
+/** 当前工程里"没有被任何图层用到"的素材 (清理按钮显示个数用) */
+export function unusedAssets() {
+  const used = usedAssetIds()
+  return (state.assets || []).filter(a => !used.has(a.id))
+}
+
+/** 一键清理未用素材; 返回 { removed: [...], kept } */
+export function pruneUnusedAssets() {
+  try { syncTextMaterialAssets() } catch (e) { /* Node 自检没有 DOM */ }
+  const used = usedAssetIds()
+  const gone = (state.assets || []).filter(a => !used.has(a.id))
+  if (!gone.length) return { removed: [], kept: used.size }
+  const goneIds = new Set(gone.map(a => a.id))
+  state.assets = (state.assets || []).filter(a => !goneIds.has(a.id))
+  for (const id of goneIds) {
+    imageCache.delete(id); svgImageCache.delete(id)
+    fontCellCache.delete(id); fontValueCache.delete(id); fontPreviewCache.delete(id)
+    textMaterialSeen.delete(id)
+  }
+  /* 像素/代码缓存以实例为键, 素材删了也可能残留 → 整片清掉 (比逐个筛快) */
+  procCache.clear(); codeCache.clear(); pixelCache.clear()
+  return { removed: gone, kept: used.size }
+}
+
 /* ---------- 总素材库 (跨工程) ----------
  * 左栏「总素材库」显示服务器上现有几份存档用过的素材 + 当前工程:
  *   · 当前工程素材自动汇总 (按 像素 hash + 字库/帧元信息 去重);

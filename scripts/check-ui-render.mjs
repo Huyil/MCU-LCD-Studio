@@ -66,6 +66,18 @@ try {
      panel.includes('＋文字') && panel.includes('圆环'))
   ok('弹窗未打开时不出现在页面里', !panel.includes('加入素材库 ('))
 
+  /* 一键清理: 只删没被图层/画板用到的素材 (在用的与内置字库都保留) */
+  {
+    const src = fs.readFileSync(new URL('../src/components/AssetPanel.vue', import.meta.url), 'utf8')
+    const st = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8')
+    ok('素材库: 当前工程有「清理」按钮 (只留正在用的素材)',
+       /pruneUnusedAssets/.test(src) && /unusedCount/.test(src) && /cleanUnused/.test(src) &&
+       /export function pruneUnusedAssets/.test(st) && /export function unusedAssets/.test(st) &&
+       /export function usedAssetIds/.test(st))
+    ok('素材库: 清理判定 = 图层引用 + 画板内引用 + 文字快照 + 内置字库 (不会误删在用的)',
+       /frameGroupDoc\.frames/.test(st) && /derivedText/.test(st) && /fw_/.test(st))
+  }
+
   /* 多帧素材卡片: 单帧实际尺寸 + 帧数, 不是整条拼版尺寸 */
   {
     const src = fs.readFileSync(new URL('../src/components/AssetPanel.vue', import.meta.url), 'utf8')

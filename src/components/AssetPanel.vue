@@ -3,7 +3,7 @@ import { ref, computed, watch } from 'vue'
 import { state, addAssetFile, removeAsset, getAssetImage, fontPreviewSrc, mergeAssetsToFrames,
   assetLibrary, adoptGlobalAsset, removeGlobalAsset, clearGlobalAssets, setAssetLibraryMode,
   syncAssetsFromArchives, globalAssetKey, cloud, frameStripCount,
-  isStringFontAsset, addTextInstance } from '../store.js'
+  isStringFontAsset, addTextInstance, unusedAssets, pruneUnusedAssets } from '../store.js'
 import FrameManageDialog from './FrameManageDialog.vue'
 
 const framesAssetId = ref('')          /* 非空 = 打开那个多帧素材的帧管理弹窗 */
@@ -124,6 +124,26 @@ function dblGlobal(it) {
   }
 }
 
+/* ---- 一键清理 (只留"正在用"的) ----
+ * 素材没被任何图层/多帧画板引用 → 清掉; 正在画布上的 (含文字层自动快照) 一律保留。 */
+let cleanTimer = null
+function toast(msg) {
+  state.ui.copyMsg = msg
+  clearTimeout(cleanTimer)
+  cleanTimer = setTimeout(() => { state.ui.copyMsg = '' }, 1800)
+}
+const unusedCount = computed(() => unusedAssets().length)
+function cleanUnused() {
+  const list = unusedAssets()
+  if (!list.length) { toast('素材都在用, 没有可清理的'); return }
+  const names = list.slice(0, 6).map(a => '· ' + a.name).join('\n')
+  const more = list.length > 6 ? `\n… 还有 ${list.length - 6} 个` : ''
+  if (!confirm(`清理 ${list.length} 个没有被任何图层使用的素材?\n\n${names}${more}\n\n`
+    + '正在画布 / 多帧画板里用到的素材都会保留；删掉的可以从「总素材库」再拖回来。')) return
+  const { removed } = pruneUnusedAssets()
+  toast(removed.length ? `已清理 ${removed.length} 个未用素材` : '没有可清理的素材')
+}
+
 /* 删除素材: 二次确认 (素材不入撤回栈, 删除不可逆) */
 function delAsset(asset) {
   const used = state.instances.filter(i => i.assetId === asset.id).length
@@ -226,6 +246,11 @@ function clearLib() {
     <div class="toprow">
       <button class="primary" title="多张图片 → 一张多帧素材: 每帧可来自不同图片, 顺序可调, 格子按最大帧, 放到屏幕后只是一个普通多帧图层"
         @click="state.ui.frameGroupAssetId = ''; state.ui.dialogFrameGroup = true">多帧画板</button>
+      <button class="mini" :disabled="!unusedCount"
+        :title="unusedCount
+          ? `一键清理: 删掉 ${unusedCount} 个没有被任何图层使用的素材（正在画布/多帧画板里用到的都保留）`
+          : '当前工程的素材都在使用中'"
+        @click="cleanUnused">清理{{ unusedCount ? ' ' + unusedCount : '' }}</button>
     </div>
 
     <!-- 新建部件 (原在模拟屏工具栏) -->
@@ -347,6 +372,7 @@ function clearLib() {
 .toprow { flex: none; display: flex; padding: 8px 10px 0; gap: 5px; }
 .toprow button { flex: 1; min-width: 0; }
 .toprow .mini { flex: 0 0 auto; padding: 0 8px; }
+.panel-title .mini { flex: none; font-size: 11px; padding: 1px 7px; }
 .libtabs { flex: none; display: flex; gap: 4px; padding: 6px 10px 0; }
 .libtabs button { flex: 1; min-width: 0; font-size: 11px; padding: 3px 2px; white-space: nowrap; }
 .libtabs button.on { background: var(--accent-dim); border-color: var(--accent); color: #fff; }

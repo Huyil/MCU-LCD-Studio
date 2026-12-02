@@ -669,5 +669,43 @@ ok('hitInstance 无 proc 时退回包围盒', hitInstance(fake, 25, 40) === true
      instanceCopyPayload(null) === null)
 }
 
+/* ---- 15. 一键清理素材: 只留正在用的 (含多帧画板引用 / 文字层快照) ---- */
+{
+  const { unusedAssets, pruneUnusedAssets, usedAssetIds } = await import('../src/store.js')
+  state.instances = [
+    { id: 'i1', kind: 'text', assetId: 'a_used', text: 'AB', x: 0, y: 0, w: 4, h: 4 },
+    /* 画板被图层用到 → 画板里拼的素材也算在用 (递归) */
+    { id: 'i2', kind: 'image', assetId: 'a_board_used', x: 0, y: 0, w: 4, h: 4 },
+  ]
+  state.assets = [
+    { id: 'a_used', name: '在用', src: '', w: 4, h: 4 },
+    { id: 'a_unused', name: '没用', src: '', w: 4, h: 4 },
+    /* 多帧画板素材: 没人用 → 它引用的零件也一并算没用 (不跟着留下来) */
+    { id: 'a_board', name: '画板', src: '', w: 4, h: 4,
+      frameGroupDoc: { frames: [{ layers: [{ assetId: 'a_inboard' }] }] } },
+    { id: 'a_inboard', name: '画板内素材', src: '', w: 4, h: 4 },
+    /* 文字层自动快照: 图层 i1 还在 → 算在用 */
+    { id: 'a_snap', name: '文字快照', src: '', w: 4, h: 4, derivedText: 'i1' },
+    /* 内置固件素材: 没图层引用也永远保留 */
+    { id: 'fw_ascii', name: '固件·ASCII', src: '', w: 4, h: 4, builtin: true },
+    /* 被图层用到的画板 + 它里面拼的素材 */
+    { id: 'a_board_used', name: '在用的画板', src: '', w: 4, h: 4,
+      frameGroupDoc: { frames: [{ layers: [{ assetId: 'a_part' }] }] } },
+    { id: 'a_part', name: '画板里的图', src: '', w: 4, h: 4 },
+  ]
+  const used = [...usedAssetIds()].sort().join(',')
+  ok('清理素材: 在用 = 图层引用 + 文字层快照 + 内置固件素材; 多帧画板里没人用的零件不算',
+     used === 'a_board_used,a_part,a_snap,a_used,fw_ascii')
+  ok('清理素材: 未用清单只列没人引用的',
+     unusedAssets().map(a => a.id).sort().join(',') === 'a_board,a_inboard,a_unused')
+  const res = pruneUnusedAssets()
+  ok('清理素材: 一键清理后只剩在用的, 图层一个不动',
+     res.removed.length === 3 &&
+     state.assets.map(a => a.id).sort().join(',') === 'a_board_used,a_part,a_snap,a_used,fw_ascii' &&
+     state.instances.length === 2 && state.instances[0].id === 'i1')
+  const again = pruneUnusedAssets()
+  ok('清理素材: 再点一次是空操作', again.removed.length === 0 && state.assets.length === 5)
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)
